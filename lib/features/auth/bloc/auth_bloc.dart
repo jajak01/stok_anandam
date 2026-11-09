@@ -6,6 +6,7 @@ import 'package:stok_anandam/core/auth/current_user_store.dart';
 import 'package:stok_anandam/core/errors/app_errors.dart';
 import 'package:my_api_client/my_api_client.dart';
 import 'package:stok_anandam/core/network/websocket_service.dart';
+import 'package:stok_anandam/core/services/heartbeat_service.dart';
 import '../../../../injection.dart';
 import '../../../../token_storage.dart';
 import 'auth_event.dart';
@@ -40,15 +41,14 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
       await _performLogin(event.username, event.password, emit);
     });
   }
-Future<void> _performLogin(
+  Future<void> _performLogin(
     String username,
     String password,
     Emitter<AuthState> emit,
   ) async {
     emit(AuthLoading());
     try {
-      debugPrint(
-          '[AuthBloc] Attempting login with username: $username');
+      debugPrint('[AuthBloc] Attempting login with username: $username');
       final response = await authApi.login(
         loginUserRequest: LoginUserRequest(
           username: username,
@@ -57,6 +57,7 @@ Future<void> _performLogin(
       );
 
       final data = response.data?.data;
+      final responseMessage = response.data?.message?.toString();
       debugPrint('[AuthBloc] Login response data: $data');
       final token = data?.accessToken?.toString() ?? "";
       final refresh = data?.refreshToken?.toString();
@@ -68,6 +69,12 @@ Future<void> _performLogin(
 
         await getIt<TokenStorage>()
             .setTokens(accessToken: token, refreshToken: refresh);
+
+        // Backend menandai user ONLINE lewat heartbeat. Timer mungkin sudah
+        // berjalan sejak app start, tetapi bisa berhenti setelah logout, jadi
+        // pastikan service aktif lagi dan kirim sinyal pertama segera.
+        HeartbeatService.instance.start();
+        unawaited(HeartbeatService.instance.pingNow());
 
         // Load user data with a short timeout to keep login feeling fast.
         try {
@@ -92,32 +99,20 @@ Future<void> _performLogin(
         getIt<WebSocketService>().connect(userId: userId, name: name);
         emit(AuthSuccess(token));
       } else {
-        emit(AuthFailure("Login Gagal: Token tidak ditemukan."));
+        // HTTP 2xx tetapi payload tidak berisi token (mis. status error di
+        // dalam wrapper). Tampilkan pesan dari API bila tersedia.
+        emit(AuthFailure(
+          (responseMessage != null && responseMessage.trim().isNotEmpty)
+              ? responseMessage
+              : 'Login Gagal: Token tidak ditemukan.',
+        ));
       }
     } on DioException catch (e) {
       final status = e.response?.statusCode;
       final body = e.response?.data;
+      final serverMsg = _extractMessage(body);
 
-      // 403: Akun dinonaktifkan
-      if (status == 403) {
-        _cancelRetry();
-        final serverMsg = _extractMessage(body);
-        emit(AuthFailure(
-          serverMsg ?? 'Akun Anda telah dinonaktifkan.',
-          isDeactivated: true,
-        ));
-        return;
-      }
-
-      // Server error (502/503/504): server sibuk atau restart
-      if (status == 502 || status == 503 || status == 504) {
-        _scheduleRetry(emit,
-            message: 'Server sedang sibuk atau dalam perbaikan. '
-                'Menunggu server siap...');
-        return;
-      }
-
-      // Error koneksi / timeout: server tidak bisa dihubungi
+      // Error koneksi / timeout: server tidak bisa dihubungi.
       if (e.type == DioExceptionType.connectionTimeout ||
           e.type == DioExceptionType.sendTimeout ||
           e.type == DioExceptionType.receiveTimeout ||
@@ -129,19 +124,72 @@ Future<void> _performLogin(
         return;
       }
 
-      // Other HTTP errors (400, 401, 422, 500, dll): kegagalan login biasa
-      _cancelRetry();
-      String message = 'Password salah atau username salah.';
-      if (status == 401) {
-        final serverMsg = _extractMessage(body);
-        message = serverMsg ?? 'Password atau username salah.';
-      } else if (status != null && status >= 500 && status < 600) {
-        message = 'Server mengalami gangguan internal. Coba lagi nanti.';
-      } else {
-        message = AppErrors.userMessageFromDio(e);
+      // 502/503/504: server sibuk / restart. Layak dicoba ulang otomatis.
+      if (status == 502 || status == 503 || status == 504) {
+        _scheduleRetry(emit,
+            message: 'Server sedang sibuk atau dalam perbaikan. '
+                'Menunggu server siap...');
+        return;
       }
 
-      emit(AuthFailure(message));
+      // Selain kasus di atas, login tidak di-retry otomatis. Retry pada
+      // kredensial salah hanya akan membuat akun berisiko terkunci.
+      _cancelRetry();
+
+      // 403: Akun dinonaktifkan / akses ditolak.
+      if (status == 403) {
+        emit(AuthFailure(
+          serverMsg ?? 'Akun Anda telah dinonaktifkan.',
+          isDeactivated: true,
+        ));
+        return;
+      }
+
+      // 401: kredensial salah (bila backend mengembalikan 401).
+      if (status == 401) {
+        emit(AuthFailure(serverMsg ?? 'Username atau password salah.'));
+        return;
+      }
+
+      // 400/422: validasi payload dari backend, mis. "Password wajib diisi".
+      if (status == 400 || status == 422) {
+        emit(AuthFailure(serverMsg ?? 'Data login tidak valid.'));
+        return;
+      }
+
+      if (status == 429) {
+        emit(AuthFailure(
+          serverMsg ?? 'Terlalu banyak percobaan login. Coba lagi nanti.',
+        ));
+        return;
+      }
+
+      // 500: backend saat ini juga memakai 500 untuk kredensial salah dengan
+      // pesan internal generik. Untuk halaman login, perlakukan pesan generik
+      // tersebut sebagai kredensial salah agar pesan ke user tidak menyesatkan.
+      if (status == 500) {
+        final looksLikeBadCredentials = _isGenericInternalError(serverMsg);
+        if (looksLikeBadCredentials) {
+          debugPrint(
+            '[AuthBloc] Login 500 (generic internal error) — '
+            'ditampilkan sebagai kredensial salah. Raw: $serverMsg',
+          );
+          emit(AuthFailure('Username atau password salah.'));
+        } else {
+          emit(AuthFailure(serverMsg ??
+              'Server mengalami gangguan internal. Coba lagi nanti.'));
+        }
+        return;
+      }
+
+      // 5xx lainnya dan error HTTP yang tidak dikenali.
+      if (status != null && status >= 500) {
+        emit(AuthFailure(serverMsg ??
+            'Server sedang mengalami gangguan. Coba lagi beberapa saat.'));
+        return;
+      }
+
+      emit(AuthFailure(serverMsg ?? AppErrors.userMessageFromDio(e)));
     } catch (e) {
       _cancelRetry();
       emit(AuthFailure(AppErrors.userMessageFromException(e,
@@ -195,13 +243,39 @@ Future<void> _performLogin(
     return super.close();
   }
 
+  /// Ambil pesan error dari wrapper API:
+  /// `{status, message, data: {message, fieldErrors}}`.
   static String? _extractMessage(dynamic body) {
     if (body == null) return null;
-    if (body is Map && body['message'] != null) {
-      return body['message'].toString();
-    }
     if (body is String) return body.isNotEmpty ? body : null;
+    if (body is! Map) return null;
+
+    final message = body['message']?.toString();
+    if (message != null && message.trim().isNotEmpty) return message.trim();
+
+    final data = body['data'];
+    if (data is Map) {
+      final nestedMessage = data['message']?.toString();
+      if (nestedMessage != null && nestedMessage.trim().isNotEmpty) {
+        return nestedMessage.trim();
+      }
+      final fieldErrors = data['fieldErrors'];
+      if (fieldErrors is Map && fieldErrors.isNotEmpty) {
+        final first = fieldErrors.values.first?.toString();
+        if (first != null && first.trim().isNotEmpty) return first.trim();
+      }
+    }
+
     return null;
+  }
+
+  /// Pesan internal generik yang dipakai backend saat kredensial salah
+  /// (backend membalas HTTP 500, bukan 401).
+  static bool _isGenericInternalError(String? message) {
+    if (message == null) return false;
+    final lower = message.toLowerCase();
+    return lower.contains('kesalahan internal') ||
+        lower.contains('internal server error');
   }
 }
 

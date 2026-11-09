@@ -5,6 +5,7 @@ import '../models/pelanggan_servis.dart';
 import '../models/transaksi_servis.dart';
 import '../repositories/servis_repository.dart';
 import '../utils/servis_mask_utils.dart';
+import 'package:stok_anandam/core/auth/current_user_store.dart';
 import 'package:stok_anandam/injection.dart';
 
 class ServisEditDialog extends StatefulWidget {
@@ -29,6 +30,9 @@ class _ServisEditDialogState extends State<ServisEditDialog>
   // --- FORM CONTROLLERS ---
   final _jenisBarangCtrl = TextEditingController();
   final _merekCtrl = TextEditingController();
+  final _supplierPembelianCtrl = TextEditingController();
+  final _namaDistributorCtrl = TextEditingController();
+  final _noNotaSupplierCtrl = TextEditingController();
   final _modelSeriCtrl = TextEditingController();
   final _kelengkapanCtrl = TextEditingController();
   final _kerusakanCtrl = TextEditingController();
@@ -64,8 +68,11 @@ class _ServisEditDialogState extends State<ServisEditDialog>
 
   void _initForm() {
     final t = widget.transaksi;
-    _jenisBarangCtrl.text = t.jenisBarang ?? '';
+    _jenisBarangCtrl.text = t.namaBarang ?? t.jenisBarang ?? '';
     _merekCtrl.text = t.merek ?? '';
+    _supplierPembelianCtrl.text = t.supplierPembelian ?? '';
+    _namaDistributorCtrl.text = t.namaDistributor ?? '';
+    _noNotaSupplierCtrl.text = t.noNotaSupplier ?? '';
     _modelSeriCtrl.text = t.modelSeri ?? '';
     _kelengkapanCtrl.text = t.kelengkapan ?? '';
     _kerusakanCtrl.text = t.kerusakan ?? '';
@@ -104,6 +111,10 @@ class _ServisEditDialogState extends State<ServisEditDialog>
     try {
       final payload = <String, dynamic>{
         "jenisBarang": _jenisBarangCtrl.text.trim(),
+        "namaBarang": _jenisBarangCtrl.text.trim(),
+        "supplierPembelian": _supplierPembelianCtrl.text.trim(),
+        "namaDistributor": _namaDistributorCtrl.text.trim(),
+        "noNotaSupplier": _noNotaSupplierCtrl.text.trim(),
         "merek": _merekCtrl.text.trim(),
         "modelSeri": _modelSeriCtrl.text.trim(),
         "kerusakan": _kerusakanCtrl.text.trim(),
@@ -167,6 +178,9 @@ class _ServisEditDialogState extends State<ServisEditDialog>
     _animController.dispose();
     _jenisBarangCtrl.dispose();
     _merekCtrl.dispose();
+    _supplierPembelianCtrl.dispose();
+    _namaDistributorCtrl.dispose();
+    _noNotaSupplierCtrl.dispose();
     _modelSeriCtrl.dispose();
     _kelengkapanCtrl.dispose();
     _kerusakanCtrl.dispose();
@@ -394,14 +408,72 @@ class _ServisEditDialogState extends State<ServisEditDialog>
                           const SizedBox(height: 24),
 
                           // --- DATA BARANG SECTION ---
-                          Text('Data Barang',
-                              style: theme.textTheme.titleMedium
-                                  ?.copyWith(fontWeight: FontWeight.bold)),
+                          Row(
+                            children: [
+                              Text('Data Barang',
+                                  style: theme.textTheme.titleMedium
+                                      ?.copyWith(fontWeight: FontWeight.bold)),
+                              if (widget.transaksi.snVerified == true) ...[
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: Colors.green.withValues(alpha: 0.15),
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(color: Colors.green.withValues(alpha: 0.4)),
+                                  ),
+                                  child: const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.verified_rounded, size: 14, color: Colors.green),
+                                      SizedBox(width: 4),
+                                      Text(
+                                        'Terverifikasi SN (Terkunci)',
+                                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.green),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          if (widget.transaksi.snVerified == true &&
+                              (_supplierPembelianCtrl.text.trim().isEmpty)) ...[
+                            const SizedBox(height: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 8),
+                              decoration: BoxDecoration(
+                                color: Colors.orange.withValues(alpha: 0.1),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                    color:
+                                        Colors.orange.withValues(alpha: 0.4)),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(Icons.warning_amber_rounded,
+                                      size: 16, color: Colors.orange[800]),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'SN terverifikasi tetapi supplier pembelian belum terisi. Lengkapi secara manual.',
+                                      style: TextStyle(
+                                          fontSize: 11,
+                                          color: Colors.orange[900]),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
                           const SizedBox(height: 12),
 
                           // Responsive layout
                           LayoutBuilder(
                             builder: (context, constraints) {
+                              final isLocked = widget.transaksi.snVerified == true &&
+                                  !getIt<CurrentUserStore>().hasAnyPermission(['ADMIN', 'MANAGER']);
                               final isWide = constraints.maxWidth > 500;
                               return Column(
                                 children: [
@@ -413,10 +485,11 @@ class _ServisEditDialogState extends State<ServisEditDialog>
                                         Expanded(
                                           child: TextFormField(
                                             controller: _jenisBarangCtrl,
+                                            readOnly: isLocked,
                                             decoration: _modernInputDecoration(
                                               theme,
-                                              'Jenis (Misal: Laptop) *',
-                                              Icons.devices_rounded,
+                                              isLocked ? 'Nama Barang (Terkunci SN)' : 'Nama Barang *',
+                                              isLocked ? Icons.lock_outline_rounded : Icons.devices_rounded,
                                             ),
                                             validator: (v) => v!.isEmpty
                                                 ? 'Wajib diisi'
@@ -426,11 +499,13 @@ class _ServisEditDialogState extends State<ServisEditDialog>
                                         const SizedBox(width: 12),
                                         Expanded(
                                           child: TextFormField(
-                                            controller: _merekCtrl,
+                                            controller: _supplierPembelianCtrl,
+                                            readOnly: isLocked,
                                             decoration: _modernInputDecoration(
                                               theme,
-                                              'Merek',
-                                              Icons.branding_watermark_rounded,
+                                              isLocked ? 'Supplier (Terkunci SN)' : 'Supplier Pembelian',
+                                              isLocked ? Icons.lock_outline_rounded : Icons.local_shipping_outlined,
+                                              hint: 'Internal',
                                             ),
                                           ),
                                         ),
@@ -439,27 +514,85 @@ class _ServisEditDialogState extends State<ServisEditDialog>
                                   if (!isWide) ...[
                                     TextFormField(
                                       controller: _jenisBarangCtrl,
+                                      readOnly: isLocked,
                                       decoration: _modernInputDecoration(
                                           theme,
-                                          'Jenis (Misal: Laptop) *',
-                                          Icons.devices_rounded),
+                                          isLocked ? 'Nama Barang (Terkunci SN)' : 'Nama Barang *',
+                                          isLocked ? Icons.lock_outline_rounded : Icons.devices_rounded),
                                       validator: (v) =>
                                           v!.isEmpty ? 'Wajib diisi' : null,
                                     ),
                                     const SizedBox(height: 12),
                                     TextFormField(
-                                      controller: _merekCtrl,
+                                      controller: _supplierPembelianCtrl,
+                                      readOnly: isLocked,
                                       decoration: _modernInputDecoration(
                                           theme,
-                                          'Merek',
-                                          Icons.branding_watermark_rounded),
+                                          isLocked ? 'Supplier (Terkunci SN)' : 'Supplier Pembelian',
+                                          isLocked ? Icons.lock_outline_rounded : Icons.local_shipping_outlined,
+                                          hint: 'Internal'),
+                                    ),
+                                  ],
+                                  const SizedBox(height: 12),
+                                  if (isWide)
+                                    Row(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Expanded(
+                                          child: TextFormField(
+                                            controller: _namaDistributorCtrl,
+                                            decoration: _modernInputDecoration(
+                                              theme,
+                                              'Distributor Klaim',
+                                              Icons.business_rounded,
+                                              hint: 'Tujuan klaim (editable)',
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 12),
+                                        Expanded(
+                                          child: TextFormField(
+                                            controller: _noNotaSupplierCtrl,
+                                            decoration: _modernInputDecoration(
+                                              theme,
+                                              'No. Nota Supplier',
+                                              Icons.receipt_outlined,
+                                              hint: 'Internal (opsional)',
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    )
+                                  else ...[
+                                    TextFormField(
+                                      controller: _namaDistributorCtrl,
+                                      decoration: _modernInputDecoration(
+                                        theme,
+                                        'Distributor Klaim',
+                                        Icons.business_rounded,
+                                        hint: 'Tujuan klaim (editable)',
+                                      ),
+                                    ),
+                                    const SizedBox(height: 12),
+                                    TextFormField(
+                                      controller: _noNotaSupplierCtrl,
+                                      decoration: _modernInputDecoration(
+                                        theme,
+                                        'No. Nota Supplier',
+                                        Icons.receipt_outlined,
+                                        hint: 'Internal (opsional)',
+                                      ),
                                     ),
                                   ],
                                   const SizedBox(height: 12),
                                   TextFormField(
                                     controller: _modelSeriCtrl,
-                                    decoration: _modernInputDecoration(theme,
-                                        'Model / Seri *', Icons.memory_rounded),
+                                    decoration: _modernInputDecoration(
+                                        theme,
+                                        'Item SN / Model Seri',
+                                        Icons.memory_rounded,
+                                        hint:
+                                            'Ubah SN untuk membuka kunci (ADMIN/MANAGER)'),
                                   ),
                                   const SizedBox(height: 12),
                                   TextFormField(

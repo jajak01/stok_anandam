@@ -38,6 +38,7 @@ class _SalesFilterState {
   static int? endDateMillis;
   static List<String> selectedEmpCodes = [];
   static List<String> categories = [];
+  static bool defaultDateApplied = false;
 
   static void reset() {
     search = '';
@@ -50,6 +51,7 @@ class _SalesFilterState {
     endDateMillis = null;
     selectedEmpCodes = [];
     categories = [];
+    defaultDateApplied = false;
   }
 }
 
@@ -82,6 +84,8 @@ class _SalesContent extends StatefulWidget {
 
 class _SalesContentState extends State<_SalesContent> with MigrationSyncMixin {
   bool _loading = true;
+  CancelToken? _salesCancelToken;
+  int _salesRequestSeq = 0;
   List<Sales> _items = [];
   int _page = 0;
   int _size = 50;
@@ -100,8 +104,6 @@ class _SalesContentState extends State<_SalesContent> with MigrationSyncMixin {
   List<String> _allCategories = [];
   final _searchController = TextEditingController();
   final _searchFocus = FocusNode();
-  Timer? _searchDebounce;
-  static const _searchDebounceDuration = Duration(milliseconds: 450);
 
   // Store all employee codes that have ever appeared
   final Set<String> _allEmpCodes = {};
@@ -149,35 +151,35 @@ class _SalesContentState extends State<_SalesContent> with MigrationSyncMixin {
   void initState() {
     super.initState();
     _restoreFilterState();
+    // P1: default 30 hari terakhir (sekali saja) agar tidak memindai seluruh
+    // riwayat. Tombol "Semua" di filter tanggal mengosongkan rentang ini.
+    if (!_SalesFilterState.defaultDateApplied &&
+        _startDate == null &&
+        _endDate == null) {
+      _SalesFilterState.defaultDateApplied = true;
+      final now = DateTime.now();
+      _startDate = now.subtract(const Duration(days: 30));
+      _endDate = now;
+      _persistFilterState();
+    }
     fetchLastSync();
     _loadAllEmpCodes(); // Load all employee codes first
     _loadAllCategories(); // Load all categories
     _loadSales();
-    _searchController.addListener(_onSearchChanged);
   }
 
-  void _onSearchChanged() {
-    // TEKNISI: no debounce — hanya trigger saat Enter/Submit
-    final isTeknisi =
-        getIt<CurrentUserStore>().userRole?.toUpperCase() == 'TEKNISI';
-    if (isTeknisi) return;
-
-    _searchDebounce?.cancel();
-    _searchDebounce = Timer(_searchDebounceDuration, () {
-      if (!mounted) return;
-      setState(() {
-        _search = _searchController.text;
-        _page = 0;
-        _persistFilterState();
-      });
-      _loadSales();
+  void _onSearchSubmitted() {
+    setState(() {
+      _search = _searchController.text.trim();
+      _page = 0;
+      _persistFilterState();
     });
+    _loadSales();
   }
 
   @override
   void dispose() {
-    _searchDebounce?.cancel();
-    _searchController.removeListener(_onSearchChanged);
+    _salesCancelToken?.cancel('disposed');
     _searchController.dispose();
     _searchFocus.dispose();
     super.dispose();
@@ -247,6 +249,10 @@ class _SalesContentState extends State<_SalesContent> with MigrationSyncMixin {
       });
       return;
     }
+    final requestId = ++_salesRequestSeq;
+    _salesCancelToken?.cancel('superseded');
+    final cancelToken = CancelToken();
+    _salesCancelToken = cancelToken;
     setState(() {
       _loading = true;
     });
@@ -265,7 +271,9 @@ class _SalesContentState extends State<_SalesContent> with MigrationSyncMixin {
         search: _search.trim().isEmpty ? null : _search.trim(),
         searchColumn: _searchColumn == 'ALL' ? null : _searchColumn,
         categories: _selectedCategories.isEmpty ? null : _selectedCategories,
+        cancelToken: cancelToken,
       );
+      if (!mounted || requestId != _salesRequestSeq) return;
       final pageData = response.data?.data;
       if (isResponseSuccess(response.data?.status) && pageData != null) {
         var parsedItems = _parseContent(pageData.content);
@@ -299,6 +307,15 @@ class _SalesContentState extends State<_SalesContent> with MigrationSyncMixin {
         });
       }
     } on DioException catch (e) {
+      if (CancelToken.isCancel(e)) {
+        if (mounted && requestId == _salesRequestSeq) {
+          setState(() {
+            _loading = false;
+          });
+        }
+        return;
+      }
+      if (!mounted || requestId != _salesRequestSeq) return;
       if (e.response?.data is Map) {
         final body = e.response!.data as Map<Object?, Object?>;
         final status = body['status'];
@@ -347,6 +364,7 @@ class _SalesContentState extends State<_SalesContent> with MigrationSyncMixin {
         _loading = false;
       });
     } catch (e) {
+      if (!mounted || requestId != _salesRequestSeq) return;
       setState(() {
         _loading = false;
       });
@@ -384,15 +402,6 @@ class _SalesContentState extends State<_SalesContent> with MigrationSyncMixin {
         _loading = false;
       });
     }
-  }
-
-  void _onSearchSubmitted() {
-    _search = _searchController.text;
-    setState(() {
-      _page = 0;
-      _persistFilterState();
-    });
-    _loadSales();
   }
 
   Future<void> _pickDate(BuildContext context, bool isStart) async {
@@ -511,8 +520,7 @@ class _SalesContentState extends State<_SalesContent> with MigrationSyncMixin {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        if (!_loading &&
-                            _totalGrandSum != null &&
+                        if (_totalGrandSum != null &&
                             _items.isNotEmpty) ...[
                           _SummaryCard(
                             grandSum: _totalGrandSum,
@@ -520,7 +528,12 @@ class _SalesContentState extends State<_SalesContent> with MigrationSyncMixin {
                           ),
                           const SizedBox(height: 16),
                         ],
-                        if (_loading)
+                        if (_loading && _items.isNotEmpty)
+                          const Padding(
+                            padding: EdgeInsets.only(bottom: 8),
+                            child: LinearProgressIndicator(minHeight: 2),
+                          ),
+                        if (_loading && _items.isEmpty)
                           const Center(
                             child: Padding(
                               padding: EdgeInsets.all(32),
@@ -535,6 +548,8 @@ class _SalesContentState extends State<_SalesContent> with MigrationSyncMixin {
                           _SalesGroupedDeckView(items: _items)
                         else
                           CustomPlutoDataGrid<Sales>(
+                            key: ValueKey(
+                                'sales_grid_${_search}_${_page}_${_items.length}_${identityHashCode(_items)}'),
                             data: _items,
                             totalPage: _totalPages,
                             currentPage: _page + 1,
@@ -551,7 +566,7 @@ class _SalesContentState extends State<_SalesContent> with MigrationSyncMixin {
                             buildRows: (data) =>
                                 SalesGridHelper.mapToRows(data),
                           ),
-                        if (!_loading && _items.isNotEmpty && isMobile) ...[
+                        if (_items.isNotEmpty && isMobile) ...[
                           const SizedBox(height: 16),
                           _PaginationBar(
                             page: _page,
@@ -972,6 +987,17 @@ class _FiltersSectionState extends State<_FiltersSection> {
                   }
                 },
                 selected: _endDate != null,
+              ),
+              // P1: pilihan eksplisit "Semua" (tanpa batas tanggal).
+              TextButton(
+                onPressed: () {
+                  setState(() {
+                    _startDate = null;
+                    _endDate = null;
+                  });
+                  refresh();
+                },
+                child: const Text('Semua'),
               ),
             ],
           ),

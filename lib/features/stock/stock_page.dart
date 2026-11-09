@@ -17,7 +17,6 @@ import '../layout/dashboard_shell.dart';
 import '../shared/item_deck_card.dart';
 import '../shared/modern_filter.dart';
 import '../shared/detail_row_with_copy.dart';
-import '../shared/responsive_deck_grid.dart';
 import '../shared/migration_sync_mixin.dart';
 import 'package:stok_anandam/core/network/websocket_service.dart';
 import 'package:stok_anandam/features/presence/mixins/presence_action_mixin.dart';
@@ -158,6 +157,19 @@ class _StockFilterState {
   }
 }
 
+/// Hasil satu halaman stok, dipakai agar fetch dan penerapan state terpisah.
+class _StockPageResult {
+  const _StockPageResult({
+    required this.items,
+    required this.totalElements,
+    required this.totalPages,
+  });
+
+  final List<StockRow> items;
+  final int totalElements;
+  final int totalPages;
+}
+
 class StockPage extends StatefulWidget {
   const StockPage({super.key});
 
@@ -186,7 +198,9 @@ class _StockContent extends StatefulWidget {
 }
 
 class _StockContentState extends State<_StockContent> with MigrationSyncMixin {
-  bool _loading = true;
+  bool _initialLoading = true;
+  bool _refreshing = false;
+  String? _loadError;
 
   /// Disimpan sebagai dynamic agar hot reload tidak memicu type error bila state lama masih List<Stock>.
   dynamic _itemsRaw = <StockRow>[];
@@ -252,7 +266,6 @@ class _StockContentState extends State<_StockContent> with MigrationSyncMixin {
     _restoreFilterState();
     fetchLastSync();
     _loadStocks();
-    _loadStokPerBadan();
     final excludedCategories = {
       'BRANDED',
       'MONITOR',
@@ -321,63 +334,63 @@ class _StockContentState extends State<_StockContent> with MigrationSyncMixin {
   }
 
   Future<void> _loadStocks() async {
+    final hasData = _items.isNotEmpty;
     setState(() {
-      _loading = true;
-    });
-    try {
-      await _loadStocksWithApi();
-      _loadStokPerBadan();
-    } catch (e) {
-      if (e is DioException && e.response?.data is Map) {
-        final body = e.response!.data as Map<Object?, Object?>;
-        final status = body['status'];
-        final data = body['data'];
-        final paging = body['paging'] as Map?;
-        final dataMap = data is Map ? data : null;
-
-        final tp = paging?['totalPage'] ??
-            paging?['totalPages'] ??
-            paging?['total_page'] ??
-            paging?['total_pages'] ??
-            dataMap?['totalPages'] ??
-            dataMap?['totalPage'] ??
-            dataMap?['total_pages'] ??
-            dataMap?['total_page'];
-        final te = paging?['totalItem'] ??
-            paging?['totalElements'] ??
-            paging?['total_item'] ??
-            paging?['total_elements'] ??
-            dataMap?['totalElements'] ??
-            dataMap?['totalItem'] ??
-            dataMap?['total_elements'] ??
-            dataMap?['total_item'];
-
-        final totalPages =
-            (tp is int) ? tp : (int.tryParse(tp?.toString() ?? '0') ?? 1);
-        final totalElements =
-            (te is int) ? te : (int.tryParse(te?.toString() ?? '0') ?? 0);
-
-        if (isResponseSuccess(status) && data is List) {
-          final items = _parseContent(data);
-          if (mounted) {
-            setState(() {
-              _itemsRaw = List<StockRow>.from(items);
-              _totalElements = totalElements;
-              _totalPages = totalPages < 1 ? 1 : totalPages;
-              _loading = false;
-              _persistFilterState();
-            });
-          }
-          return;
-        }
+      _loadError = null;
+      if (hasData) {
+        _refreshing = true;
+      } else {
+        _initialLoading = true;
       }
-      setState(() {
-        _loading = false;
-      });
+    });
+
+    // Jalankan keduanya paralel, tetapi jangan menahan daftar sampai lookup
+    // stok per badan selesai — endpoint itu bisa lebih lambat dari list.
+    final pageFuture = _fetchStocksPage();
+    final lookupFuture = _fetchStokBadanLookup();
+
+    _StockPageResult? page;
+    Object? error;
+
+    try {
+      page = await pageFuture;
+      if (page == null) {
+        error = 'Respons stok tidak dikenali.';
+      }
+    } catch (e) {
+      error = e;
+      debugPrint('Gagal memuat stok: $e');
+    }
+
+    if (!mounted) return;
+    setState(() {
+      if (page != null) {
+        _itemsRaw = List<StockRow>.from(page.items);
+        _totalElements = page.totalElements;
+        _totalPages = page.totalPages;
+        _persistFilterState();
+      }
+      _loadError = (page == null && error != null)
+          ? 'Gagal memuat data stok. Periksa koneksi lalu coba lagi.'
+          : null;
+      _initialLoading = false;
+      _refreshing = false;
+    });
+
+    // Badge stok per badan bersifat sekunder. Terapkan saat siap; karena list
+    // sudah lazy, rebuild ini hanya menyentuh kartu yang terlihat.
+    try {
+      final lookup = await lookupFuture;
+      if (!mounted || _loadError != null) return;
+      if (identical(lookup, _stokBadanByItem)) return;
+      setState(() => _stokBadanByItem = lookup);
+    } catch (e) {
+      debugPrint('Gagal menerapkan lookup stok badan: $e');
     }
   }
 
-  Future<void> _loadStocksWithApi() async {
+  /// Mengambil satu halaman stok. Mengembalikan null bila respons tidak sukses.
+  Future<_StockPageResult?> _fetchStocksPage() async {
     final dio = getIt<MyApiClient>().dio;
     final queryParams = <String, dynamic>{
       'page': _page,
@@ -387,18 +400,28 @@ class _StockContentState extends State<_StockContent> with MigrationSyncMixin {
       if (_search.trim().isNotEmpty) 'search': _search.trim(),
       if (_selectedCategories.isNotEmpty) 'categories': _selectedCategories,
     };
-    final response = await dio.get<Map<String, dynamic>>(
-      '/api/v1/stock',
-      queryParameters: queryParams,
-    );
-    final data = response.data;
-    if (data == null) {
-      setState(() {
-        _loading = false;
-      });
-      return;
-    }
 
+    try {
+      final response = await dio.get<Map<String, dynamic>>(
+        '/api/v1/stock',
+        queryParameters: queryParams,
+      );
+      final data = response.data;
+      if (data == null) return null;
+      return _parseStockPage(data);
+    } on DioException catch (e) {
+      // Sebagian endpoint lama mengirim payload sukses di dalam response error.
+      final body = e.response?.data;
+      if (body is Map) {
+        final parsed = _parseStockPage(Map<String, dynamic>.from(body));
+        if (parsed != null) return parsed;
+      }
+      rethrow;
+    }
+  }
+
+  /// Membaca payload list stok (mendukung format `data: []` maupun `data.content`).
+  _StockPageResult? _parseStockPage(Map<String, dynamic> data) {
     final dataPayload = data['data'];
     final pagingPayload = data['paging'];
     final status = data['status'];
@@ -417,55 +440,46 @@ class _StockContentState extends State<_StockContent> with MigrationSyncMixin {
         : null;
     final dataMap = dataPayload is Map ? dataPayload : null;
 
-    if (isResponseSuccess(status)) {
-      List<StockRow> items = [];
-      int totalElements = (te is int)
-          ? te
-          : (int.tryParse(te?.toString() ??
-                  (dataMap?['totalElements'] ??
-                          dataMap?['totalItem'] ??
-                          dataMap?['total_elements'] ??
-                          dataMap?['total_item'] ??
-                          '0')
-                      .toString()) ??
-              0);
-      int totalPages = (tp is int)
-          ? tp
-          : (int.tryParse(tp?.toString() ??
-                  (dataMap?['totalPages'] ??
-                          dataMap?['totalPage'] ??
-                          dataMap?['total_pages'] ??
-                          dataMap?['total_page'] ??
-                          '1')
-                      .toString()) ??
-              1);
+    if (!isResponseSuccess(status)) return null;
 
-      if (dataPayload is List) {
-        items = _parseContent(dataPayload);
-      } else if (dataPayload is Map) {
-        items = _parseContent(dataPayload['content']);
-      }
+    List<StockRow> items = [];
+    int totalElements = (te is int)
+        ? te
+        : (int.tryParse(te?.toString() ??
+                (dataMap?['totalElements'] ??
+                        dataMap?['totalItem'] ??
+                        dataMap?['total_elements'] ??
+                        dataMap?['total_item'] ??
+                        '0')
+                    .toString()) ??
+            0);
+    int totalPages = (tp is int)
+        ? tp
+        : (int.tryParse(tp?.toString() ??
+                (dataMap?['totalPages'] ??
+                        dataMap?['totalPage'] ??
+                        dataMap?['total_pages'] ??
+                        dataMap?['total_page'] ??
+                        '1')
+                    .toString()) ??
+            1);
 
-      if (mounted) {
-        setState(() {
-          _itemsRaw = List<StockRow>.from(items);
-          _totalElements = totalElements;
-          _totalPages = totalPages < 1 ? 1 : totalPages;
-          _loading = false;
-          _persistFilterState();
-        });
-      }
-    } else {
-      setState(() {
-        _loading = false;
-      });
+    if (dataPayload is List) {
+      items = _parseContent(dataPayload);
+    } else if (dataPayload is Map) {
+      items = _parseContent(dataPayload['content']);
     }
+
+    return _StockPageResult(
+      items: items,
+      totalElements: totalElements,
+      totalPages: totalPages < 1 ? 1 : totalPages,
+    );
   }
 
-  /// Memuat lookup stok per badan (kode item -> badan -> qty) untuk ditampilkan
-  /// langsung pada deck card tanpa harus membuka detail. Memanfaatkan cache 5 menit
-  /// dari getStokPerBadan() agar tidak membebani jaringan.
-  Future<void> _loadStokPerBadan() async {
+  /// Memuat lookup stok per badan tanpa mengubah state; pemanggil yang
+  /// menggabungkan hasilnya ke dalam satu setState.
+  Future<Map<String, Map<String, int>>> _fetchStokBadanLookup() async {
     try {
       final groups = await getIt<ApiNewEndpoints>().getStokPerBadan();
       final lookup = <String, Map<String, int>>{};
@@ -482,11 +496,10 @@ class _StockContentState extends State<_StockContent> with MigrationSyncMixin {
           map[key] = (map[key] ?? 0) + item.stokQty;
         }
       }
-      if (mounted) {
-        setState(() => _stokBadanByItem = lookup);
-      }
+      return lookup;
     } catch (e) {
       debugPrint('Gagal memuat lookup stok badan: $e');
+      return _stokBadanByItem;
     }
   }
 
@@ -499,72 +512,42 @@ class _StockContentState extends State<_StockContent> with MigrationSyncMixin {
     _loadStocks();
   }
 
-  void _openDetail(StockRow row) async {
-    final id = row.stock.id;
-    final itemCode = row.stock.itemCode?.toString();
-    if (id == null) return;
-    showDialog<void>(
-      context: context,
-      barrierDismissible: true,
-      builder: (ctx) => const Center(child: CircularProgressIndicator()),
+  void _openDetail(StockRow row) {
+    final itemCode = row.stock.itemCode?.toString().trim();
+    final cachedBadan = (itemCode == null || itemCode.isEmpty)
+        ? null
+        : _stokBadanByItem[itemCode.toUpperCase()];
+
+    // Data pada StockRow sudah lengkap untuk sheet detail. Buka sheet segera;
+    // badge stok per badan hanya diambil dari jaringan bila belum ada di cache.
+    final badanFuture =
+        cachedBadan == null && itemCode != null && itemCode.isNotEmpty
+            ? _fetchBadanForItem(itemCode, row.stock.itemName?.toString())
+            : null;
+
+    _showDetailSheet(
+      row.stock,
+      row: row,
+      stokPerBadan: cachedBadan,
+      stokPerBadanFuture: badanFuture,
     );
+  }
+
+  Future<Map<String, int>> _fetchBadanForItem(
+      String itemCode, String? itemName) async {
     try {
-      final api = getIt<StockControllerApi>();
-      final response = await api.getStockDetail(id: id);
-      if (!mounted) return;
-      Navigator.of(context).pop();
-
-      // Fetch stok per badan
-      Map<String, int>? stokPerBadan;
-      if (itemCode != null && itemCode.isNotEmpty) {
-        try {
-          stokPerBadan = await getIt<ApiNewEndpoints>().getStokPerBadanForItem(
-            itemCode,
-            itemName: row.stock.itemName?.toString(),
-          );
-        } catch (e) {
-          debugPrint('Error fetch stok per badan: $e');
-        }
-      }
-
-      final detail = response.data?.data;
-      if (detail != null) {
-        _showDetailSheet(
-          detail,
-          row: StockRow(
-            stock: detail,
-            modal: row.modal,
-            hargaButtom: row.hargaButtom,
-            finalPricelist: row.finalPricelist,
-            spesifikasi: row.spesifikasi,
-            warehouses: row.warehouses,
-            totalStok: row.totalStok,
-            lastSalesDate: row.lastSalesDate,
-            lastPurchaseDate: row.lastPurchaseDate,
-            parName: row.parName,
-            totalPending: row.totalPending,
-            pendingDetails: row.pendingDetails,
-            isPpn: row.isPpn, // ← perbaikan: teruskan nilai isPpn dari baris daftar
-          ),
-          stokPerBadan: stokPerBadan,
-        );
-      } else {
-        _showDetailSheet(
-          row.stock,
-          row: row,
-          stokPerBadan: stokPerBadan,
-        );
-      }
+      return await getIt<ApiNewEndpoints>()
+          .getStokPerBadanForItem(itemCode, itemName: itemName);
     } catch (e) {
-      if (mounted) Navigator.of(context).pop();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal memuat detail: $e')),
-      );
+      debugPrint('Error fetch stok per badan: $e');
+      return <String, int>{};
     }
   }
 
   void _showDetailSheet(Stock s,
-      {required StockRow row, Map<String, int>? stokPerBadan}) {
+      {required StockRow row,
+      Map<String, int>? stokPerBadan,
+      Future<Map<String, int>>? stokPerBadanFuture}) {
     final userRole = getIt<CurrentUserStore>().userRole?.toUpperCase();
     final canSeeModal = userRole == 'ADMIN' ||
         userRole == 'MANAGER' ||
@@ -759,8 +742,7 @@ class _StockContentState extends State<_StockContent> with MigrationSyncMixin {
                         labelWidth: 120),
                     const Divider(),
                   ],
-
-                    DetailRowWithCopy(
+                  DetailRowWithCopy(
                       label: 'Pricelist',
                       value: _formatRupiah(finalPricelist ?? s.finalPricelist),
                       labelWidth: 120),
@@ -834,86 +816,111 @@ class _StockContentState extends State<_StockContent> with MigrationSyncMixin {
                           ))
                     ],
                   ],
-                  if (stokPerBadan != null &&
-                      stokPerBadan.entries.any((e) => e.value > 0)) ...[
-                    const SizedBox(height: 10),
-                    Padding(
-                      padding: const EdgeInsets.only(left: 4, bottom: 6),
-                      child: Row(
-                        children: [
-                          Icon(Icons.apartment_rounded,
-                              size: 15, color: Colors.blue.shade700),
-                          const SizedBox(width: 6),
-                          Text(
-                            'Stok per Badan Usaha:',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.grey.shade700,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.only(left: 6, bottom: 8),
-                      child: Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        children: stokPerBadan.entries
-                            .where((e) => e.value > 0)
-                            .map((e) {
-                          final color = _badgeColor(e.key);
-                          return Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 10, vertical: 5),
-                            decoration: BoxDecoration(
-                              color: color.withValues(alpha: 0.08),
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(
-                                color: color.withValues(alpha: 0.3),
-                                width: 1,
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  e.key,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.bold,
-                                    color: color,
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                Container(
-                                  width: 1,
-                                  height: 12,
-                                  color: color.withValues(alpha: 0.3),
-                                ),
-                                const SizedBox(width: 6),
-                                Text(
-                                  '${e.value} unit',
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.bold,
-                                    color: Color(0xFF1E293B),
-                                  ),
-                                ),
-                              ],
-                            ),
+                  if (stokPerBadanFuture != null)
+                    FutureBuilder<Map<String, int>>(
+                      future: stokPerBadanFuture,
+                      builder: (context, snapshot) {
+                        if (snapshot.connectionState ==
+                            ConnectionState.waiting) {
+                          return const Padding(
+                            padding: EdgeInsets.only(top: 12, bottom: 4),
+                            child: LinearProgressIndicator(minHeight: 2),
                           );
-                        }).toList(),
-                      ),
-                    ),
-                  ],
+                        }
+                        return _buildStokPerBadanSection(snapshot.data);
+                      },
+                    )
+                  else
+                    _buildStokPerBadanSection(stokPerBadan),
                 ],
               ),
             ),
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildStokPerBadanSection(Map<String, int>? stokPerBadan) {
+    if (stokPerBadan == null ||
+        !stokPerBadan.entries.any((e) => e.value > 0)) {
+      return const SizedBox.shrink();
+    }
+
+    final entries = stokPerBadan.entries.where((e) => e.value > 0).toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: 10),
+        Padding(
+          padding: const EdgeInsets.only(left: 4, bottom: 6),
+          child: Row(
+            children: [
+              Icon(Icons.apartment_rounded,
+                  size: 15, color: Colors.blue.shade700),
+              const SizedBox(width: 6),
+              Text(
+                'Stok per Badan Usaha:',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.grey.shade700,
+                ),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(left: 6, bottom: 8),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: entries.map((e) {
+              final color = _badgeColor(e.key);
+              return Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: color.withValues(alpha: 0.3),
+                    width: 1,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      e.key,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        color: color,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Container(
+                      width: 1,
+                      height: 12,
+                      color: color.withValues(alpha: 0.3),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      '${e.value} unit',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xFF1E293B),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }).toList(),
+          ),
+        ),
+      ],
     );
   }
 
@@ -1013,7 +1020,7 @@ class _StockContentState extends State<_StockContent> with MigrationSyncMixin {
       lastSync: lastSyncFormatted,
       onScan: () => context.pushNamed(AppRoutes.scanner),
       showHeaderActionInAppBar: true,
-      onRefresh: _loading ? null : _loadStocks,
+      onRefresh: _initialLoading ? null : _loadStocks,
       onNavigate: (route) {
         if (route != AppRoutes.stok) context.go(route);
       },
@@ -1064,57 +1071,67 @@ class _StockContentState extends State<_StockContent> with MigrationSyncMixin {
                     });
                     _loadStocks();
                   },
-                  content: RefreshIndicator(
-                    onRefresh: _loadStocks,
-                    child: SingleChildScrollView(
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (_loading)
-                            const Center(
-                              child: Padding(
-                                padding: EdgeInsets.all(32),
-                                child: CircularProgressIndicator(),
+                  content: _initialLoading
+                      ? const Center(child: CircularProgressIndicator())
+                      : Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (_refreshing)
+                              const LinearProgressIndicator(minHeight: 2),
+                            Expanded(
+                              child: RefreshIndicator(
+                                onRefresh: _loadStocks,
+                                child: _items.isEmpty
+                                    ? ListView(
+                                        physics:
+                                            const AlwaysScrollableScrollPhysics(),
+                                        padding: const EdgeInsets.only(top: 48),
+                                        children: [
+                                          if (_loadError != null)
+                                            _ErrorSection(
+                                              message: _loadError!,
+                                              onRetry: _loadStocks,
+                                            )
+                                          else
+                                            _EmptySection(onRetry: _loadStocks),
+                                        ],
+                                      )
+                                    : _StockDeckView(
+                                        items: _items,
+                                        stokBadanByItem: _stokBadanByItem,
+                                        onTap: _openDetail,
+                                      ),
                               ),
-                            )
-                          else
-                            _StockDeckView(
-                                items: _items,
-                                stokBadanByItem: _stokBadanByItem,
-                                onTap: _openDetail),
-                          if (!_loading && _items.isNotEmpty) ...[
-                            const SizedBox(height: AppSpacing.md),
-                            _PaginationBar(
-                              page: _page,
-                              totalPages: _totalPages,
-                              totalElements: _totalElements,
-                              onPrev: (_totalPages > 0 && _page > 0)
-                                  ? () {
-                                      setState(() {
-                                        _page--;
-                                        _persistFilterState();
-                                      });
-                                      _loadStocks();
-                                    }
-                                  : null,
-                              onNext:
-                                  (_totalPages > 0 && _page < _totalPages - 1)
-                                      ? () {
-                                          setState(() {
-                                            _page++;
-                                            _persistFilterState();
-                                          });
-                                          _loadStocks();
-                                        }
-                                      : null,
                             ),
+                            if (_items.isNotEmpty) ...[
+                              const SizedBox(height: AppSpacing.md),
+                              _PaginationBar(
+                                page: _page,
+                                totalPages: _totalPages,
+                                totalElements: _totalElements,
+                                onPrev: (_totalPages > 0 && _page > 0)
+                                    ? () {
+                                        setState(() {
+                                          _page--;
+                                          _persistFilterState();
+                                        });
+                                        _loadStocks();
+                                      }
+                                    : null,
+                                onNext: (_totalPages > 0 &&
+                                        _page < _totalPages - 1)
+                                    ? () {
+                                        setState(() {
+                                          _page++;
+                                          _persistFilterState();
+                                        });
+                                        _loadStocks();
+                                      }
+                                    : null,
+                              ),
+                            ],
                           ],
-                        ],
-                      ),
-                    ),
-                  ),
+                        ),
                 ),
               ),
             ],
@@ -1480,17 +1497,7 @@ class _StockDeckView extends StatelessWidget {
     return chunks.join('.').split('').reversed.join();
   }
 
-  static String _fd(String? dateStr) {
-    if (dateStr == null || dateStr.isEmpty) return '—';
-    try {
-      final dt = DateTime.parse(dateStr);
-      return '${dt.day.toString().padLeft(2, '0')}/${dt.month.toString().padLeft(2, '0')}/${dt.year}';
-    } catch (_) {
-      return dateStr;
-    }
-  }
-
-static Widget _buildChip(String text, Color textColor, Color bgColor) {
+  static Widget _buildChip(String text, Color textColor, Color bgColor) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
@@ -1626,8 +1633,11 @@ static Widget _buildChip(String text, Color textColor, Color bgColor) {
 
   @override
   Widget build(BuildContext context) {
-    return ResponsiveDeckGrid(
+    return ListView.separated(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: EdgeInsets.zero,
       itemCount: items.length,
+      separatorBuilder: (_, __) => const SizedBox(height: 6),
       itemBuilder: (context, i) {
         final row = items[i];
         final s = row.stock;

@@ -9,8 +9,11 @@ import 'package:stok_anandam/token_storage.dart';
 /// Heartbeat periodik untuk menjaga status user = ONLINE (plan #13, #14, #37).
 ///
 /// Frontend mengirim POST /api/v1/auth/heartbeat setiap ±25 detik selama ada
-/// token login. Jika gagal (401/network), timer tetap berjalan dan mencoba lagi
-/// saat siklus berikutnya — penanganan logout dilakukan oleh auth interceptor.
+/// token login. Respons sukses backend: `{"status":200,"message":"Heartbeat
+/// OK","data":"OK"}`. Jika token kedaluwarsa (401 `TOKEN_EXPIRED`),
+/// AuthRefreshInterceptor memperbarui token lalu mengulang request. Bila refresh
+/// gagal, interceptor melakukan logout. Kegagalan jaringan ditoleransi dan
+/// dicoba lagi pada siklus berikutnya.
 class HeartbeatService {
   HeartbeatService._internal();
 
@@ -24,12 +27,17 @@ class HeartbeatService {
 
   bool get isRunning => _running;
 
-  /// Mulai heartbeat periodik (dipanggil sekali dari main()).
+  /// Mulai heartbeat periodik (dipanggil dari main() dan setelah login).
+  ///
+  /// Langsung mengirim satu sinyal bila token sudah tersedia, lalu mengulang
+  /// setiap [_interval]. Memanggil `start()` saat sudah berjalan tidak
+  /// menggandakan timer.
   void start() {
     if (_running) return;
     _running = true;
     _timer = Timer.periodic(_interval, (_) => _tick());
     debugPrint('[HeartbeatService] started (every ${_interval.inSeconds}s)');
+    _tick();
   }
 
   Future<void> _tick() async {

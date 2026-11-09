@@ -17,6 +17,8 @@ import 'views/servis_pelanggan_view.dart';
 import 'views/servis_garansi_view.dart';
 import 'views/servis_placeholders.dart';
 import 'views/klaim_garansi_view.dart';
+import 'views/servis_posisi_view.dart';
+import 'package:stok_anandam/core/auth/app_permissions.dart';
 import 'package:stok_anandam/features/presence/mixins/presence_action_mixin.dart';
 
 class ServisPage extends StatelessWidget {
@@ -42,7 +44,9 @@ class _ServisPageContentState extends State<_ServisPageContent>
     with TickerProviderStateMixin, PresenceActionMixin {
   // 1. Wajib tambahkan TickerProvider
   late TabController _tabController;
+  late final bool _canSeePosisi;
   int _pelangganRefreshKey = 0;
+  int _posisiRefreshKey = 0;
 
   // --- VARIABEL ANIMASI PREMIUM ---
   bool _isMenuOpen = false;
@@ -53,7 +57,19 @@ class _ServisPageContentState extends State<_ServisPageContent>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 5, vsync: this);
+    final userStore = getIt<CurrentUserStore>();
+    final role = (userStore.userRole ?? '').toUpperCase();
+    _canSeePosisi = userStore.hasPermission(AppPermission.servisPosisi) ||
+        role == 'TEKNISI';
+    _tabController =
+        TabController(length: _canSeePosisi ? 6 : 5, vsync: this)
+          ..addListener(() {
+            if (!_tabController.indexIsChanging &&
+                _canSeePosisi &&
+                _tabController.index == 5) {
+              setState(() => _posisiRefreshKey++);
+            }
+          });
 
     // Inisialisasi controller animasi (250ms untuk responsivitas maksimal)
     _animationController = AnimationController(
@@ -327,20 +343,25 @@ class _ServisPageContentState extends State<_ServisPageContent>
                   labelStyle: const TextStyle(fontWeight: FontWeight.bold),
                   unselectedLabelStyle:
                       const TextStyle(fontWeight: FontWeight.normal),
-                  tabs: const [
-                    Tab(
+                  tabs: [
+                    const Tab(
                         icon: Icon(Icons.people_alt_rounded),
                         text: 'Pelanggan'),
-                    Tab(
+                    const Tab(
                         icon: Icon(Icons.build_circle_rounded),
                         text: 'Proses Servis'),
-                    Tab(
+                    const Tab(
                         icon: Icon(Icons.security_rounded),
                         text: 'Garansi Servis'),
-                    Tab(
+                    const Tab(
                         icon: Icon(Icons.local_shipping_rounded),
                         text: 'Klaim Distributor'),
-                    Tab(icon: Icon(Icons.bar_chart_rounded), text: 'Laporan'),
+                    const Tab(
+                        icon: Icon(Icons.bar_chart_rounded), text: 'Laporan'),
+                    if (_canSeePosisi)
+                      const Tab(
+                          icon: Icon(Icons.inventory_rounded),
+                          text: 'Posisi Barang'),
                   ],
                 ),
               ),
@@ -363,6 +384,7 @@ class _ServisPageContentState extends State<_ServisPageContent>
                       child: const KlaimGaransiView(),
                     ),
                     const ServisLaporanView(),
+                    if (_canSeePosisi) ServisPosisiView(key: ValueKey(_posisiRefreshKey)),
                   ],
                 ),
               ),

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:stok_anandam/core/auth/current_user_store.dart';
 import 'package:stok_anandam/core/errors/app_errors.dart';
 import 'package:stok_anandam/core/widgets/app_feedback.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -10,6 +11,7 @@ import '../models/transaksi_servis.dart';
 import '../repositories/servis_repository.dart';
 import '../utils/servis_mask_utils.dart';
 import '../utils/servis_print_utils.dart';
+import '../api/servis_api.dart';
 import 'package:stok_anandam/injection.dart';
 import 'package:stok_anandam/data/api_new_endpoints.dart';
 
@@ -26,11 +28,14 @@ class _ServisFormDialogState extends State<ServisFormDialog>
   final _formKey = GlobalKey<FormState>();
   final ServisRepository _repository = getIt<ServisRepository>();
   final ApiNewEndpoints _api = getIt<ApiNewEndpoints>();
+  final ServisApi _servisApi = getIt<ServisApi>();
 
   // --- STATE VARIABLES ---
   bool _isLoadingPelanggan = true;
   bool _isLoading = false;
   bool _isCheckingSn = false;
+  bool _isSnLocked = false;
+  bool _isSupplierLocked = false;
 
   List<PelangganServis> _pelangganList = [];
   PelangganServis? _selectedPelanggan;
@@ -46,6 +51,8 @@ class _ServisFormDialogState extends State<ServisFormDialog>
   // --- FORM CONTROLLERS ---
   final _jenisBarangCtrl = TextEditingController();
   final _merekCtrl = TextEditingController();
+  final _supplierPembelianCtrl = TextEditingController();
+  final _noNotaSupplierCtrl = TextEditingController();
   final _modelSeriCtrl = TextEditingController();
   final _kelengkapanCtrl = TextEditingController();
   final _kerusakanCtrl = TextEditingController();
@@ -172,6 +179,10 @@ class _ServisFormDialogState extends State<ServisFormDialog>
       final payload = {
         "pelangganId": _selectedPelanggan!.id,
         "jenisBarang": _jenisBarangCtrl.text.trim(),
+        "namaBarang": _jenisBarangCtrl.text.trim(),
+        "supplierPembelian": _supplierPembelianCtrl.text.trim(),
+        "namaDistributor": _namaDistributorCtrl.text.trim(),
+        "noNotaSupplier": _noNotaSupplierCtrl.text.trim(),
         "merek": _merekCtrl.text.trim(),
         "modelSeri": _modelSeriCtrl.text.trim(),
         "kerusakan": _kerusakanCtrl.text.trim(),
@@ -367,7 +378,7 @@ class _ServisFormDialogState extends State<ServisFormDialog>
         final message = Uri.encodeComponent(
           'Halo *${servis.namaPelanggan ?? 'Pelanggan'}*, '
           'barang Anda dengan No. Servis *${servis.noServis ?? '-'}* telah *DITERIMA* di Anandam.ID.\n\n'
-          'Barang: *${servis.jenisBarang ?? '-'}* ${servis.merek ?? ''}\n'
+          'Barang: *${servis.namaBarang ?? servis.jenisBarang ?? '-'}*\n'
           'Kerusakan: ${servis.kerusakan ?? '-'}\n\n'
           'Silahkan simpan No. Servis ini untuk tracking status servis.\n'
           'Terima kasih 🙏',
@@ -383,7 +394,7 @@ class _ServisFormDialogState extends State<ServisFormDialog>
       final message = Uri.encodeComponent(
         'Halo *${servis.namaPelanggan ?? 'Pelanggan'}*, '
         'barang Anda dengan No. Servis *${servis.noServis ?? '-'}* telah *DITERIMA* di Anandam.ID.\n\n'
-        'Barang: *${servis.jenisBarang ?? '-'}* ${servis.merek ?? ''}\n'
+        'Barang: *${servis.namaBarang ?? servis.jenisBarang ?? '-'}*\n'
         'Kerusakan: ${servis.kerusakan ?? '-'}\n\n'
         'Silahkan simpan No. Servis ini untuk tracking status servis.\n'
         'Terima kasih 🙏',
@@ -417,37 +428,23 @@ class _ServisFormDialogState extends State<ServisFormDialog>
       final blItems = <ItemSerialNumberResponse>[];
       final jlItems = <ItemSerialNumberResponse>[];
 
-      // 1. Cek di SN Masuk → BL
-      final snMasukResponse = await _api.getSnMasuk(sn: sn, size: 10, page: 0);
-      if (snMasukResponse['status'] == 200 && snMasukResponse['data'] is List) {
-        final list = snMasukResponse['data'] as List;
-        blItems.addAll(
-          list.map((e) =>
-              ItemSerialNumberResponse.fromJson(Map<String, dynamic>.from(e))),
-        );
-      }
+      // P1: satu request exact-match ke /api/sn/verify (BL + JL + old sekaligus).
+      final verifyResponse = await _api.verifySn(sn: sn);
+      if (verifyResponse['status'] == 200 && verifyResponse['data'] is Map) {
+        final data = Map<String, dynamic>.from(verifyResponse['data'] as Map);
 
-      // 2. Cek di SN Keluar → JL
-      final snKeluarResponse =
-          await _api.getSnKeluar(sn: sn, size: 10, page: 0);
-      if (snKeluarResponse['status'] == 200 &&
-          snKeluarResponse['data'] is List) {
-        final list = snKeluarResponse['data'] as List;
-        jlItems.addAll(
-          list.map((e) =>
-              ItemSerialNumberResponse.fromJson(Map<String, dynamic>.from(e))),
-        );
-      }
+        List<ItemSerialNumberResponse> parseList(Object? raw) {
+          if (raw is! List) return const [];
+          return raw
+              .map((e) => ItemSerialNumberResponse.fromJson(
+                    Map<String, dynamic>.from(e as Map),
+                  ))
+              .toList();
+        }
 
-      // 3. Cek di Old Data Item SN → BL (data lama)
-      final oldSnResponse =
-          await _api.getOldItemSn(search: sn, size: 10, page: 0);
-      if (oldSnResponse['status'] == 200 && oldSnResponse['data'] is List) {
-        final list = oldSnResponse['data'] as List;
-        blItems.addAll(
-          list.map((e) =>
-              ItemSerialNumberResponse.fromJson(Map<String, dynamic>.from(e))),
-        );
+        blItems.addAll(parseList(data['masuk']));
+        blItems.addAll(parseList(data['old'])); // BL lama
+        jlItems.addAll(parseList(data['keluar']));
       }
 
       if (!mounted) return;
@@ -460,12 +457,15 @@ class _ServisFormDialogState extends State<ServisFormDialog>
           _snJlItems = jlItems;
           _snCheckDetail =
               'Ditemukan $totalFound data: ${blItems.length} BL, ${jlItems.length} JL';
+          _applySnData(blItems, jlItems, sn);
         });
       } else {
         setState(() {
           _snCheckResult = 'not_found';
           _snCheckDetail =
               'Serial Number "$sn" tidak ditemukan di data pembelian.';
+          _isSnLocked = false;
+          _isSupplierLocked = false;
         });
       }
     } catch (e) {
@@ -489,8 +489,56 @@ class _ServisFormDialogState extends State<ServisFormDialog>
       _snCheckDetail = null;
       _snBlItems = null;
       _snJlItems = null;
+      _isSnLocked = false;
+      _isSupplierLocked = false;
     });
   }
+
+  void _applySnData(List<ItemSerialNumberResponse> blItems, List<ItemSerialNumberResponse> jlItems, String sn) {
+    String foundItem = '';
+    String foundSupplier = '';
+
+    // Prioritas itemName: JL -> BL
+    if (jlItems.isNotEmpty && jlItems.first.itemName != null && jlItems.first.itemName!.isNotEmpty) {
+      foundItem = jlItems.first.itemName!;
+    } else if (blItems.isNotEmpty && blItems.first.itemName != null && blItems.first.itemName!.isNotEmpty) {
+      foundItem = blItems.first.itemName!;
+    }
+
+    // Supplier pembelian = par_name dari dokumen MASUK (BL), fallback JL.
+    final blSupplier = blItems
+        .map((e) => e.supplier?.trim() ?? '')
+        .firstWhere((s) => s.isNotEmpty, orElse: () => '');
+    final jlSupplier = jlItems
+        .map((e) => e.supplier?.trim() ?? '')
+        .firstWhere((s) => s.isNotEmpty, orElse: () => '');
+    foundSupplier = blSupplier.isNotEmpty ? blSupplier : jlSupplier;
+
+    if (foundItem.isNotEmpty) {
+      _jenisBarangCtrl.text = foundItem;
+      _isSnLocked = true;
+    }
+    if (foundSupplier.isNotEmpty) {
+      _supplierPembelianCtrl.text = foundSupplier;
+      _isSupplierLocked = true;
+    } else {
+      _isSupplierLocked = false;
+      // SN ditemukan tetapi histori pembelian tidak punya par_name:
+      // beri peringatan eksplisit agar teknisi mengisi supplier manual.
+      if (foundItem.isNotEmpty) {
+        final base = _snCheckDetail ?? '';
+        _snCheckDetail = base.isEmpty
+            ? 'Supplier pembelian tidak ditemukan; isi manual.'
+            : '$base — Supplier pembelian tidak ditemukan; isi manual.';
+      }
+    }
+    if (_modelSeriCtrl.text.trim().isEmpty) {
+      _modelSeriCtrl.text = sn;
+    }
+  }
+
+  bool get _canUnlock => getIt<CurrentUserStore>()
+      .hasAnyPermission(['ADMIN', 'MANAGER']);
 
   /// Build card item for BL (kiri - biru) or JL (kanan - orange).
   Widget _buildSnItemCard(
@@ -591,6 +639,17 @@ class _ServisFormDialogState extends State<ServisFormDialog>
     return '';
   }
 
+  String get _snFoundSupplier {
+    for (final list in [_snBlItems, _snJlItems]) {
+      if (list == null) continue;
+      for (final item in list) {
+        final s = item.supplier?.trim() ?? '';
+        if (s.isNotEmpty) return s;
+      }
+    }
+    return '';
+  }
+
   Widget _buildSnCheckResult(ThemeData theme) {
     final isFound = _snCheckResult == 'found';
     final isError = _snCheckResult == 'error';
@@ -664,6 +723,30 @@ class _ServisFormDialogState extends State<ServisFormDialog>
               _snCheckDetail!,
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurface,
+              ),
+            ),
+          ],
+          if (isFound && _snFoundSupplier.isEmpty) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: Colors.orange.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.orange.withValues(alpha: 0.4)),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.warning_amber_rounded,
+                      size: 16, color: Colors.orange[800]),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Supplier pembelian tidak ditemukan pada histori SN. Isi manual atau biarkan kosong.',
+                      style: TextStyle(fontSize: 11, color: Colors.orange[900]),
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
@@ -809,6 +892,8 @@ class _ServisFormDialogState extends State<ServisFormDialog>
     _pelangganDebounce?.cancel();
     _jenisBarangCtrl.dispose();
     _merekCtrl.dispose();
+    _supplierPembelianCtrl.dispose();
+    _noNotaSupplierCtrl.dispose();
     _modelSeriCtrl.dispose();
     _kelengkapanCtrl.dispose();
     _kerusakanCtrl.dispose();
@@ -1124,6 +1209,8 @@ class _ServisFormDialogState extends State<ServisFormDialog>
                                             _snCheckDetail = null;
                                             _snBlItems = null;
                                             _snJlItems = null;
+                                            _isSnLocked = false;
+                                            _isSupplierLocked = false;
                                           });
                                         }
                                       },
@@ -1169,24 +1256,7 @@ class _ServisFormDialogState extends State<ServisFormDialog>
                               final isWide = constraints.maxWidth > 500;
                               return Column(
                                 children: [
-                                  if (isWide)
-                                    Row(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Expanded(
-                                            child:
-                                                _buildJenisBarangField(theme)),
-                                        const SizedBox(width: 16),
-                                        Expanded(
-                                            child: _buildMerekField(theme)),
-                                      ],
-                                    )
-                                  else ...[
-                                    _buildJenisBarangField(theme),
-                                    const SizedBox(height: 16),
-                                    _buildMerekField(theme),
-                                  ],
+                                  _buildJenisBarangField(theme),
                                   const SizedBox(height: 16),
                                   if (isWide)
                                     Row(
@@ -1242,6 +1312,53 @@ class _ServisFormDialogState extends State<ServisFormDialog>
                                     _buildDpField(theme),
                                     const SizedBox(height: 16),
                                     _buildEstimasiBiayaField(theme),
+                                  ],
+                                ],
+                              );
+                            },
+                          ),
+
+                          const SizedBox(height: 24),
+                          Divider(
+                              color: theme.colorScheme.outlineVariant
+                                  .withValues(alpha: 0.3)),
+                          const SizedBox(height: 16),
+
+                          // --- INFORMASI INTERNAL (SUPPLIER & NO NOTA) ---
+                          Text('Informasi Internal',
+                              style: theme.textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.bold,
+                                  color: theme.colorScheme.primary)),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Tidak dicetak pada nota pelanggan. Hanya dipakai untuk Surat Jalan Servis.',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant),
+                          ),
+                          const SizedBox(height: 12),
+                          LayoutBuilder(
+                            builder: (context, constraints) {
+                              final isWide = constraints.maxWidth > 500;
+                              return Column(
+                                children: [
+                                  if (isWide)
+                                    Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Expanded(
+                                            child: _buildSupplierPembelianField(
+                                                theme)),
+                                        const SizedBox(width: 16),
+                                        Expanded(
+                                            child:
+                                                _buildNoNotaSupplierField(theme)),
+                                      ],
+                                    )
+                                  else ...[
+                                    _buildSupplierPembelianField(theme),
+                                    const SizedBox(height: 16),
+                                    _buildNoNotaSupplierField(theme),
                                   ],
                                 ],
                               );
@@ -1531,13 +1648,186 @@ class _ServisFormDialogState extends State<ServisFormDialog>
 
   // --- FIELD BUILDERS ---
   Widget _buildJenisBarangField(ThemeData theme) {
-    return TextFormField(
-      controller: _jenisBarangCtrl,
-      decoration: _modernInputDecoration(theme, 'Jenis Barang', Icons.devices,
-          hint: 'Laptop, HP, Printer, dll.'),
-      validator: (v) => (v == null || v.trim().isEmpty) ? 'Wajib diisi' : null,
+    if (_isSnLocked) {
+      return TextFormField(
+        controller: _jenisBarangCtrl,
+        readOnly: true,
+        decoration: _modernInputDecoration(
+          theme,
+          'Nama Barang (Terkunci dari SN)',
+          Icons.lock_outline_rounded,
+          hint: 'Contoh: EPSON L3210',
+          suffixIcon: _canUnlock
+              ? IconButton(
+                  icon: const Icon(Icons.lock_open_rounded, size: 18),
+                  tooltip: 'Buka Kunci Nama Barang',
+                  onPressed: () => setState(() => _isSnLocked = false),
+                )
+              : const Icon(Icons.lock_outline_rounded, size: 18),
+        ),
+        validator: (v) => (v == null || v.trim().isEmpty) ? 'Wajib diisi' : null,
+      );
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return Autocomplete<String>(
+          optionsBuilder: (TextEditingValue textEditingValue) async {
+            final query = textEditingValue.text.trim();
+            if (query.length < 2) return const Iterable<String>.empty();
+            try {
+              final res = await _servisApi.suggestServisBarang(query);
+              return res.map((e) => (e['nama'] ?? '').toString()).where((s) => s.isNotEmpty);
+            } catch (_) {
+              return const Iterable<String>.empty();
+            }
+          },
+          initialValue: TextEditingValue(text: _jenisBarangCtrl.text),
+          onSelected: (String selection) {
+            _jenisBarangCtrl.text = selection;
+          },
+          fieldViewBuilder: (context, textEditingController, focusNode, onFieldSubmitted) {
+            // Sinkronkan text controller jika ada perubahan manual dari SN
+            if (_jenisBarangCtrl.text.isNotEmpty && textEditingController.text != _jenisBarangCtrl.text) {
+              textEditingController.text = _jenisBarangCtrl.text;
+            }
+            return TextFormField(
+              controller: textEditingController,
+              focusNode: focusNode,
+              decoration: _modernInputDecoration(
+                theme,
+                'Nama Barang',
+                Icons.devices,
+                hint: 'Ketik untuk saran master (cth: EPSON L3210)',
+              ),
+              onChanged: (v) => _jenisBarangCtrl.text = v,
+              validator: (v) => (v == null || v.trim().isEmpty) ? 'Wajib diisi' : null,
+            );
+          },
+          optionsViewBuilder: (context, onSelected, options) {
+            return Align(
+              alignment: Alignment.topLeft,
+              child: Material(
+                elevation: 4.0,
+                borderRadius: BorderRadius.circular(12),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: 220, maxWidth: constraints.maxWidth),
+                  child: ListView.separated(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    shrinkWrap: true,
+                    itemCount: options.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1),
+                    itemBuilder: (context, index) {
+                      final opt = options.elementAt(index);
+                      return ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.inventory_2_outlined, size: 18),
+                        title: Text(opt, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
+                        onTap: () => onSelected(opt),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
     );
   }
+
+  Widget _buildSupplierPembelianField(ThemeData theme) {
+    if (_isSupplierLocked) {
+      return TextFormField(
+        controller: _supplierPembelianCtrl,
+        readOnly: true,
+        decoration: _modernInputDecoration(
+          theme,
+          'Supplier Pembelian (Terkunci dari SN)',
+          Icons.lock_outline_rounded,
+          hint: 'Dari dokumen pembelian SN',
+          suffixIcon: _canUnlock
+              ? IconButton(
+                  icon: const Icon(Icons.lock_open_rounded, size: 18),
+                  tooltip: 'Buka Kunci Supplier',
+                  onPressed: () => setState(() => _isSupplierLocked = false),
+                )
+              : const Icon(Icons.lock_outline_rounded, size: 18),
+        ),
+      );
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return Autocomplete<String>(
+          optionsBuilder: (TextEditingValue textEditingValue) async {
+            final query = textEditingValue.text.trim();
+            final namaBarang = _jenisBarangCtrl.text.trim();
+            if (query.isEmpty && namaBarang.isEmpty) return const Iterable<String>.empty();
+            try {
+              final res = await _servisApi.suggestSupplier(query, namaBarang);
+              return res.map((e) => (e['nama'] ?? '').toString()).where((s) => s.isNotEmpty);
+            } catch (_) {
+              return const Iterable<String>.empty();
+            }
+          },
+          initialValue: TextEditingValue(text: _supplierPembelianCtrl.text),
+          onSelected: (String selection) {
+            _supplierPembelianCtrl.text = selection;
+          },
+          fieldViewBuilder: (context, textEditingController, focusNode, onFieldSubmitted) {
+            if (_supplierPembelianCtrl.text.isNotEmpty && textEditingController.text != _supplierPembelianCtrl.text) {
+              textEditingController.text = _supplierPembelianCtrl.text;
+            }
+            return TextFormField(
+              controller: textEditingController,
+              focusNode: focusNode,
+              decoration: _modernInputDecoration(
+                theme,
+                'Supplier Pembelian',
+                Icons.local_shipping_outlined,
+                hint: 'Internal (opsional, ketik saran)',
+              ),
+              onChanged: (v) => _supplierPembelianCtrl.text = v,
+            );
+          },
+          optionsViewBuilder: (context, onSelected, options) {
+            return Align(
+              alignment: Alignment.topLeft,
+              child: Material(
+                elevation: 4.0,
+                borderRadius: BorderRadius.circular(12),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: 200, maxWidth: constraints.maxWidth),
+                  child: ListView.separated(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    shrinkWrap: true,
+                    itemCount: options.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1),
+                    itemBuilder: (context, index) {
+                      final opt = options.elementAt(index);
+                      return ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.store_outlined, size: 18),
+                        title: Text(opt, style: const TextStyle(fontSize: 13)),
+                        onTap: () => onSelected(opt),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildNoNotaSupplierField(ThemeData theme) => TextFormField(
+    controller: _noNotaSupplierCtrl,
+    decoration: _modernInputDecoration(theme, 'No. Nota Supplier', Icons.receipt_outlined,
+        hint: 'Internal (opsional)'),
+  );
 
   Widget _buildMerekField(ThemeData theme) {
     return TextFormField(
@@ -1601,16 +1891,72 @@ class _ServisFormDialogState extends State<ServisFormDialog>
 
   // --- KLAIM FIELDS ---
   Widget _buildNamaDistributorField(ThemeData theme) {
-    return TextFormField(
-      controller: _namaDistributorCtrl,
-      decoration: _modernInputDecoration(
-          theme, 'Nama Distributor', Icons.business_rounded,
-          hint: 'Nama distributor...'),
-      validator: (v) {
-        if (_tipeNota == 'KLAIM' && (v == null || v.trim().isEmpty)) {
-          return 'Wajib diisi';
-        }
-        return null;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return Autocomplete<String>(
+          optionsBuilder: (TextEditingValue textEditingValue) async {
+            final query = textEditingValue.text.trim();
+            try {
+              final res = await _servisApi.suggestDistributor(query);
+              return res.map((e) => (e['nama'] ?? '').toString()).where((s) => s.isNotEmpty);
+            } catch (_) {
+              return const Iterable<String>.empty();
+            }
+          },
+          initialValue: TextEditingValue(text: _namaDistributorCtrl.text),
+          onSelected: (String selection) {
+            _namaDistributorCtrl.text = selection;
+          },
+          fieldViewBuilder: (context, textEditingController, focusNode, onFieldSubmitted) {
+            if (_namaDistributorCtrl.text.isNotEmpty && textEditingController.text != _namaDistributorCtrl.text) {
+              textEditingController.text = _namaDistributorCtrl.text;
+            }
+            return TextFormField(
+              controller: textEditingController,
+              focusNode: focusNode,
+              decoration: _modernInputDecoration(
+                theme,
+                'Nama Distributor (Tujuan Klaim) *',
+                Icons.business_rounded,
+                hint: 'Ketik untuk saran riwayat klaim (misal: AGS)',
+              ),
+              onChanged: (v) => _namaDistributorCtrl.text = v,
+              validator: (v) {
+                if (_tipeNota == 'KLAIM' && (v == null || v.trim().isEmpty)) {
+                  return 'Wajib diisi';
+                }
+                return null;
+              },
+            );
+          },
+          optionsViewBuilder: (context, onSelected, options) {
+            return Align(
+              alignment: Alignment.topLeft,
+              child: Material(
+                elevation: 4.0,
+                borderRadius: BorderRadius.circular(12),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: 200, maxWidth: constraints.maxWidth),
+                  child: ListView.separated(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    shrinkWrap: true,
+                    itemCount: options.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1),
+                    itemBuilder: (context, index) {
+                      final opt = options.elementAt(index);
+                      return ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.apartment_outlined, size: 18),
+                        title: Text(opt, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
+                        onTap: () => onSelected(opt),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            );
+          },
+        );
       },
     );
   }

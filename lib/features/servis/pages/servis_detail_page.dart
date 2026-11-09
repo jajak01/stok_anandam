@@ -19,6 +19,7 @@ import 'package:stok_anandam/features/servis/widgets/pembayaran_dialog.dart';
 import 'package:stok_anandam/core/errors/app_errors.dart';
 import 'package:stok_anandam/core/routing/app_router.dart';
 import 'package:stok_anandam/core/widgets/app_feedback.dart';
+import 'package:stok_anandam/core/auth/app_permissions.dart';
 
 class ServisDetailPage extends StatefulWidget {
   final String id;
@@ -36,6 +37,7 @@ class _ServisDetailPageState extends State<ServisDetailPage>
   bool _isLoading = true;
   bool _isActioning = false;
   KlaimDistributor? _klaimData;
+  List<Map<String, dynamic>> _posisiLogs = [];
 
   late AnimationController _animController;
   late Animation<double> _fadeIn;
@@ -76,11 +78,19 @@ class _ServisDetailPageState extends State<ServisDetailPage>
         klaim = null;
       }
 
+      List<Map<String, dynamic>> posisiLogs = [];
+      try {
+        posisiLogs = await _repository.getPosisiLog(widget.id);
+      } catch (_) {
+        posisiLogs = [];
+      }
+
       if (mounted) {
         setState(() {
           _transaksi = transaksi;
           _auditLogs = logs;
           _klaimData = klaim;
+          _posisiLogs = posisiLogs;
         });
         _animController.forward();
       }
@@ -518,6 +528,29 @@ class _ServisDetailPageState extends State<ServisDetailPage>
                           }
                         },
                       ),
+                    if (_klaimData != null ||
+                        (_transaksi?.namaDistributor?.trim().isNotEmpty ??
+                            false))
+                      IconButton(
+                        icon: const Icon(Icons.description_outlined),
+                        tooltip: 'Cetak Surat Jalan Servis',
+                        onPressed: () async {
+                          try {
+                            await ServisPrintUtils.printSuratJalanServis(
+                                widget.id);
+                          } catch (e) {
+                            if (mounted) {
+                              AppFeedback.showError(
+                                  context,
+                                  AppErrors.userMessageFromException(
+                                    e,
+                                    fallback:
+                                        'Gagal mencetak Surat Jalan Servis.',
+                                  ));
+                            }
+                          }
+                        },
+                      ),
                     PopupMenuButton<String>(
                       icon: const Icon(Icons.message_rounded),
                       tooltip: 'Kirim Notifikasi WA',
@@ -675,8 +708,15 @@ class _ServisDetailPageState extends State<ServisDetailPage>
                         title: 'Data Barang',
                         icon: Icons.devices_rounded,
                         rows: [
-                          _InfoRow('Jenis Barang', t.jenisBarang),
-                          _InfoRow('Merek', t.merek),
+                          _InfoRow(
+                              'Nama Barang', t.namaBarang ?? t.jenisBarang),
+                          _InfoRow('Supplier Pembelian', t.supplierPembelian),
+                          _InfoRow('No. Nota Supplier', t.noNotaSupplier),
+                          _InfoRow(
+                              'Status SN',
+                              t.snVerified == true
+                                  ? 'Terverifikasi (terkunci)'
+                                  : 'Belum terverifikasi'),
                           if (t.modelSeriLama != null &&
                               t.modelSeriLama!.isNotEmpty)
                             _InfoRow('SN Lama', t.modelSeriLama),
@@ -694,6 +734,8 @@ class _ServisDetailPageState extends State<ServisDetailPage>
                           _InfoRow('DP', _formatRupiah(t.dp)),
                         ],
                       ),
+                      const SizedBox(height: 16),
+                      _buildRiwayatPosisiCard(t, theme),
                     ],
                   ),
                 ),
@@ -734,8 +776,14 @@ class _ServisDetailPageState extends State<ServisDetailPage>
             title: 'Data Barang',
             icon: Icons.devices_rounded,
             rows: [
-              _InfoRow('Jenis Barang', t.jenisBarang),
-              _InfoRow('Merek', t.merek),
+              _InfoRow('Nama Barang', t.namaBarang ?? t.jenisBarang),
+              _InfoRow('Supplier Pembelian', t.supplierPembelian),
+              _InfoRow('No. Nota Supplier', t.noNotaSupplier),
+              _InfoRow(
+                  'Status SN',
+                  t.snVerified == true
+                      ? 'Terverifikasi (terkunci)'
+                      : 'Belum terverifikasi'),
               if (t.modelSeriLama != null && t.modelSeriLama!.isNotEmpty)
                 _InfoRow('SN Lama', t.modelSeriLama),
               _InfoRow('Serial Number', t.modelSeri),
@@ -752,6 +800,8 @@ class _ServisDetailPageState extends State<ServisDetailPage>
               _InfoRow('DP', _formatRupiah(t.dp)),
             ],
           ),
+          const SizedBox(height: 12),
+          _buildRiwayatPosisiCard(t, theme),
           const SizedBox(height: 12),
           _DetailCard(
             title: 'Personel',
@@ -788,6 +838,207 @@ class _ServisDetailPageState extends State<ServisDetailPage>
         ],
       ),
     );
+  }
+
+  String _posisiLabel(String? posisi) {
+    switch (posisi?.trim().toUpperCase()) {
+      case 'GUDANG_SERVIS':
+        return 'Gudang Servis';
+      case 'SUPPLIER':
+        return 'Supplier';
+      case 'GUDANG_PUSAT':
+        return 'Gudang Pusat';
+      case 'KELUAR':
+        return 'Keluar';
+      default:
+        return (posisi?.trim().isNotEmpty ?? false) ? posisi!.trim() : '-';
+    }
+  }
+
+  Widget _buildRiwayatPosisiCard(TransaksiServis t, ThemeData theme) {
+    final userStore = getIt<CurrentUserStore>();
+    final role = (userStore.userRole ?? '').toUpperCase();
+    final canChange = userStore.hasPermission(AppPermission.servisPosisi) ||
+        role == 'TEKNISI';
+
+    final rows = <_InfoRow>[
+      _InfoRow('Posisi Saat Ini', _posisiLabel(t.posisiBarang)),
+    ];
+
+    if (_posisiLogs.isEmpty) {
+      rows.add(
+          const _InfoRow('Riwayat', 'Belum ada perubahan posisi tercatat'));
+    } else {
+      for (final log in _posisiLogs) {
+        final dt = DateTime.tryParse(log['createdAt']?.toString() ?? '');
+        final waktu =
+            dt != null ? DateFormat('dd/MM/yy HH:mm').format(dt) : '-';
+        final lama = _posisiLabel(log['posisiLama']?.toString());
+        final baru = _posisiLabel(log['posisiBaru']?.toString());
+        final sumber = (log['sumber']?.toString() ?? '').trim().toUpperCase();
+        final by = (log['changedBy']?.toString() ?? '').trim();
+        final alasan = (log['alasan']?.toString() ?? '').trim();
+        final detail = <String>[
+          '$lama → $baru',
+          if (sumber.isNotEmpty) sumber,
+          if (by.isNotEmpty) by,
+          if (alasan.isNotEmpty) 'Alasan: $alasan',
+        ].join(' • ');
+        rows.add(_InfoRow(waktu, detail));
+      }
+    }
+
+    return _DetailCard(
+      title: 'Riwayat Posisi Barang',
+      icon: Icons.inventory_rounded,
+      rows: rows,
+      action: canChange
+          ? TextButton.icon(
+              onPressed: () => _ubahPosisiManual(t),
+              icon: const Icon(Icons.edit_location_alt_outlined, size: 16),
+              label: const Text('Ubah Posisi'),
+            )
+          : null,
+    );
+  }
+
+  Future<void> _ubahPosisiManual(TransaksiServis transaksi) async {
+    const opsiUbahPosisi = [
+      'GUDANG_SERVIS',
+      'SUPPLIER',
+      'GUDANG_PUSAT',
+      'KELUAR',
+    ];
+    final alasanCtrl = TextEditingController();
+    String pilihan = opsiUbahPosisi.contains(transaksi.posisiBarang)
+        ? transaksi.posisiBarang!
+        : 'GUDANG_SERVIS';
+    String? errorAlasan;
+
+    final dikonfirmasi = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (dialogContext, setDialogState) {
+            return AlertDialog(
+              title: const Text('Ubah Posisi Barang'),
+              content: SizedBox(
+                width: 420,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      '${transaksi.noServis ?? '—'} • '
+                      '${transaksi.namaBarang ?? transaksi.jenisBarang ?? '—'}',
+                      style: Theme.of(dialogContext)
+                          .textTheme
+                          .bodyMedium
+                          ?.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 16),
+                    DropdownButtonFormField<String>(
+                      initialValue: pilihan,
+                      decoration: const InputDecoration(
+                        labelText: 'Posisi Baru',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: opsiUbahPosisi
+                          .map((posisi) => DropdownMenuItem(
+                                value: posisi,
+                                child: Text(_posisiLabel(posisi)),
+                              ))
+                          .toList(),
+                      onChanged: (value) {
+                        if (value != null) {
+                          setDialogState(() => pilihan = value);
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: alasanCtrl,
+                      maxLines: 2,
+                      decoration: InputDecoration(
+                        labelText: 'Alasan Perubahan *',
+                        hintText:
+                            'Contoh: barang dikembalikan ke gudang servis',
+                        errorText: errorAlasan,
+                        border: const OutlineInputBorder(),
+                      ),
+                      onChanged: (_) {
+                        if (errorAlasan != null) {
+                          setDialogState(() => errorAlasan = null);
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Perubahan manual akan tercatat di riwayat posisi '
+                      '(AUTO/MANUAL) dan audit log.',
+                      style:
+                          Theme.of(dialogContext).textTheme.bodySmall?.copyWith(
+                                color: Theme.of(dialogContext)
+                                    .colorScheme
+                                    .onSurfaceVariant,
+                              ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(false),
+                  child: const Text('Batal'),
+                ),
+                FilledButton(
+                  onPressed: () {
+                    if (alasanCtrl.text.trim().isEmpty) {
+                      setDialogState(() => errorAlasan = 'Alasan wajib diisi');
+                      return;
+                    }
+                    Navigator.of(dialogContext).pop(true);
+                  },
+                  child: const Text('Simpan'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    if (dikonfirmasi != true) {
+      alasanCtrl.dispose();
+      return;
+    }
+
+    final alasan = alasanCtrl.text.trim();
+    alasanCtrl.dispose();
+
+    setState(() => _isActioning = true);
+    try {
+      await _repository.updatePosisiServis(widget.id, pilihan, alasan);
+      if (mounted) {
+        AppFeedback.showSuccess(
+          context,
+          'Posisi ${transaksi.noServis ?? 'barang'} berhasil diperbarui.',
+        );
+        await _loadData();
+      }
+    } catch (e) {
+      if (mounted) {
+        AppFeedback.showError(
+          context,
+          AppErrors.userMessageFromException(
+            e,
+            fallback: 'Gagal mengubah posisi barang.',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isActioning = false);
+    }
   }
 
   Widget _buildTindakanBiayaTab(
@@ -1823,89 +2074,98 @@ class _StatusTimelineCardState extends State<_StatusTimelineCard>
         isBig ? (isCurrent ? 42.0 : 34.0) : (isCurrent ? 24.0 : 18.0);
     final borderWidth = isCurrent ? 3.0 : (isBig ? 2.5 : 2.0);
 
-    return GestureDetector(
-      onTap: isClickable ? () => _onStatusTap(status) : null,
-      child: AnimatedBuilder(
-        animation: _glowAnim,
-        builder: (context, child) {
-          return SizedBox(
-            width: isBig ? 95 : 75,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                // Center the dot in a 42px height area
-                SizedBox(
-                  height: 42,
-                  child: Center(
-                    child: Container(
-                      width: dotSize,
-                      height: dotSize,
-                      decoration: BoxDecoration(
-                        color: isCurrent
-                            ? color
-                            : isPast
-                                ? color.withValues(alpha: 0.6)
-                                : Colors.transparent,
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: isCurrent
-                              ? color
-                              : isPast
-                                  ? color.withValues(alpha: 0.6)
-                                  : isClickable
-                                      ? color.withValues(alpha: 0.5)
-                                      : theme.colorScheme.outlineVariant,
-                          width: borderWidth,
-                        ),
-                        boxShadow: isCurrent
-                            ? [
-                                BoxShadow(
-                                  color:
-                                      color.withValues(alpha: _glowAnim.value),
-                                  blurRadius: 12,
-                                  spreadRadius: 3,
-                                ),
-                              ]
-                            : null,
-                      ),
-                      child: isCurrent
-                          ? Icon(_statusIcons(status),
-                              size: isBig ? 20 : 14, color: Colors.white)
-                          : isPast
-                              ? Icon(Icons.check_circle_rounded,
-                                  size: isBig ? 18 : 12, color: Colors.white)
-                              : null,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 6),
-                // Status label below dot
-                Text(
-                  _formatStatusLabel(status),
-                  textAlign: TextAlign.center,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: isCurrent ? 10 : 9,
-                    height: 1.1,
-                    fontWeight: isCurrent
-                        ? FontWeight.bold
-                        : isPast
-                            ? FontWeight.w500
-                            : FontWeight.normal,
+    Widget buildDot(double glow) {
+      return SizedBox(
+        width: isBig ? 95 : 75,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            // Center the dot in a 42px height area
+            SizedBox(
+              height: 42,
+              child: Center(
+                child: Container(
+                  width: dotSize,
+                  height: dotSize,
+                  decoration: BoxDecoration(
                     color: isCurrent
                         ? color
                         : isPast
-                            ? theme.colorScheme.onSurface.withValues(alpha: 0.7)
-                            : theme.colorScheme.onSurfaceVariant
-                                .withValues(alpha: 0.45),
+                            ? color.withValues(alpha: 0.6)
+                            : Colors.transparent,
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: isCurrent
+                          ? color
+                          : isPast
+                              ? color.withValues(alpha: 0.6)
+                              : isClickable
+                                  ? color.withValues(alpha: 0.5)
+                                  : theme.colorScheme.outlineVariant,
+                      width: borderWidth,
+                    ),
+                    boxShadow: isCurrent
+                        ? [
+                            BoxShadow(
+                              color: color.withValues(alpha: glow),
+                              blurRadius: 12,
+                              spreadRadius: 3,
+                            ),
+                          ]
+                        : null,
                   ),
+                  child: isCurrent
+                      ? Icon(_statusIcons(status),
+                          size: isBig ? 20 : 14, color: Colors.white)
+                      : isPast
+                          ? Icon(Icons.check_circle_rounded,
+                              size: isBig ? 18 : 12, color: Colors.white)
+                          : null,
                 ),
-              ],
+              ),
             ),
-          );
-        },
-      ),
+            const SizedBox(height: 6),
+            // Status label below dot
+            Text(
+              _formatStatusLabel(status),
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: isCurrent ? 10 : 9,
+                height: 1.1,
+                fontWeight: isCurrent
+                    ? FontWeight.bold
+                    : isPast
+                        ? FontWeight.w500
+                        : FontWeight.normal,
+                color: isCurrent
+                    ? color
+                    : isPast
+                        ? theme.colorScheme.onSurface.withValues(alpha: 0.7)
+                        : theme.colorScheme.onSurfaceVariant
+                            .withValues(alpha: 0.45),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    // Only the current dot has a pulsing glow, so only it needs to
+    // rebuild each frame. Past/future dots are static.
+    final dot = RepaintBoundary(
+      child: isCurrent
+          ? AnimatedBuilder(
+              animation: _glowAnim,
+              builder: (context, child) => buildDot(_glowAnim.value),
+            )
+          : buildDot(0),
+    );
+
+    return GestureDetector(
+      onTap: isClickable ? () => _onStatusTap(status) : null,
+      child: dot,
     );
   }
 
@@ -1974,10 +2234,13 @@ class _DetailCard extends StatelessWidget {
   final IconData icon;
   final List<_InfoRow> rows;
 
+  final Widget? action;
+
   const _DetailCard({
     required this.title,
     required this.icon,
     required this.rows,
+    this.action,
   });
 
   @override
@@ -1998,9 +2261,12 @@ class _DetailCard extends StatelessWidget {
               children: [
                 Icon(icon, size: 16, color: theme.colorScheme.primary),
                 const SizedBox(width: 8),
-                Text(title,
-                    style: theme.textTheme.titleSmall
-                        ?.copyWith(fontWeight: FontWeight.bold)),
+                Expanded(
+                  child: Text(title,
+                      style: theme.textTheme.titleSmall
+                          ?.copyWith(fontWeight: FontWeight.bold)),
+                ),
+                if (action != null) action!,
               ],
             ),
             const SizedBox(height: 12),

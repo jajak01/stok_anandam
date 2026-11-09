@@ -38,6 +38,22 @@ class ServisGridHelper {
         enableColumnDrag: false,
       ),
       PlutoColumn(
+        title: 'Distributor',
+        field: 'namaDistributor',
+        type: PlutoColumnType.text(),
+        width: 130,
+        enableEditingMode: false,
+        enableColumnDrag: false,
+      ),
+      PlutoColumn(
+        title: 'Posisi',
+        field: 'posisiBarang',
+        type: PlutoColumnType.text(),
+        width: 120,
+        enableEditingMode: false,
+        enableColumnDrag: false,
+      ),
+      PlutoColumn(
         title: 'Kerusakan',
         field: 'kerusakan',
         type: PlutoColumnType.text(),
@@ -98,7 +114,9 @@ class ServisGridHelper {
           'tglTerima': PlutoCell(value: _fmtDate(t.tglTerima)),
           'noServis': PlutoCell(value: t.noServis ?? '—'),
           'namaPelanggan': PlutoCell(value: t.namaPelanggan ?? '—'),
-          'jenisBarang': PlutoCell(value: '${t.jenisBarang ?? ''} ${t.merek ?? ''}'.trim()),
+          'jenisBarang': PlutoCell(value: t.namaBarang ?? '${t.jenisBarang ?? ''} ${t.merek ?? ''}'.trim()),
+          'namaDistributor': PlutoCell(value: (t.namaDistributor?.trim().isNotEmpty ?? false) ? t.namaDistributor!.trim() : '—'),
+          'posisiBarang': PlutoCell(value: _posisiLabel(t.posisiBarang)),
           'kerusakan': PlutoCell(value: t.kerusakan ?? '—'),
           'statusTerkini': PlutoCell(value: t.statusTerkini?.replaceAll('_', ' ') ?? '—'),
           'namaTeknisi': PlutoCell(value: t.namaTeknisi ?? '—'),
@@ -118,5 +136,20 @@ class ServisGridHelper {
       }
     } catch (_) {}
     return d;
+  }
+
+  static String _posisiLabel(String? value) {
+    switch ((value ?? '').trim().toUpperCase()) {
+      case 'GUDANG_SERVIS':
+        return 'Gudang Servis';
+      case 'SUPPLIER':
+        return 'Supplier';
+      case 'GUDANG_PUSAT':
+        return 'Gudang Pusat';
+      case 'KELUAR':
+        return 'Keluar';
+      default:
+        return (value?.trim().isNotEmpty ?? false) ? value!.trim() : '—';
+    }
   }
 }

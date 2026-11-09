@@ -287,10 +287,8 @@ class ServisPrintUtils {
                       child: pw.Column(
                         crossAxisAlignment: pw.CrossAxisAlignment.start,
                         children: [
-                          dataRow('Nama Barang', servis.jenisBarang, fontNormal,
+                          dataRow('Nama Barang', servis.namaBarang ?? servis.jenisBarang, fontNormal,
                               fontBold),
-                          pw.SizedBox(height: 1),
-                          dataRow('Merek', servis.merek, fontNormal, fontBold),
                           pw.SizedBox(height: 1),
                           dataRow(
                               'SN Lama',
@@ -804,7 +802,7 @@ class ServisPrintUtils {
                   child: pw.Column(
                     crossAxisAlignment: pw.CrossAxisAlignment.start,
                     children: [
-                      dataRow('Nama Barang', transaksi.jenisBarang, fontNormal,
+                      dataRow('Nama Barang', transaksi.namaBarang ?? transaksi.jenisBarang, fontNormal,
                           fontBold),
                       pw.SizedBox(height: 1),
                       dataRow('Merek', transaksi.merek, fontNormal, fontBold),
@@ -1008,6 +1006,321 @@ class ServisPrintUtils {
       );
     } catch (e) {
       debugPrint('[ServisPrintUtils] Error printNotaPengantarKlaim: $e');
+      rethrow;
+    }
+  }
+
+  /// Cetak **Surat Jalan Servis** (dokumen internal pengiriman barang ke distributor).
+  /// Memuat supplier pembelian, distributor klaim, no nota supplier, no resi, dan kolom TTD.
+  /// Tidak untuk pelanggan (C8).
+  static Future<void> printSuratJalanServis(String transaksiId) async {
+    try {
+      final repo = getIt<ServisRepository>();
+      final transaksi = await repo.getTransaksiById(transaksiId);
+      final klaim = await repo.getKlaimByTransaksiId(transaksiId);
+      final userStore = getIt<CurrentUserStore>();
+
+      final pdf = pw.Document();
+      final fontNormal = await PdfGoogleFonts.robotoRegular();
+      final fontBold = await PdfGoogleFonts.robotoBold();
+      final fontItalic = await PdfGoogleFonts.robotoItalic();
+
+      final DateFormat dateFormatter = DateFormat('dd MMM yyyy');
+      final formatA5Landscape = PdfPageFormat.a5.landscape;
+
+      pw.MemoryImage? pngLogo;
+      try {
+        final ByteData data =
+            await rootBundle.load('assets/images/Movva by Anandam.png');
+        pngLogo = pw.MemoryImage(data.buffer.asUint8List());
+      } catch (e) {
+        pngLogo = null;
+      }
+
+      const PdfColor primaryColor = PdfColors.teal900;
+      const PdfColor accentColor = PdfColor.fromInt(0xFFBF360C);
+
+      String tglTerimaFormatted = '-';
+      if (transaksi.tglTerima != null) {
+        try {
+          tglTerimaFormatted =
+              dateFormatter.format(DateTime.parse(transaksi.tglTerima!));
+        } catch (_) {}
+      }
+      String tglKirimFormatted = '-';
+      if (klaim?.tanggalKirim != null) {
+        try {
+          tglKirimFormatted =
+              dateFormatter.format(DateTime.parse(klaim!.tanggalKirim!));
+        } catch (_) {}
+      }
+
+      pw.Widget dataRow(String label, String? value) {
+        return pw.Row(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            pw.SizedBox(
+              width: 82,
+              child: pw.Text(label,
+                  style: pw.TextStyle(
+                      font: fontNormal, fontSize: 7.5, color: PdfColors.grey800)),
+            ),
+            pw.Text(': ',
+                style: pw.TextStyle(
+                    font: fontNormal, fontSize: 7.5, color: PdfColors.grey800)),
+            pw.Expanded(
+              child: pw.Text(
+                  value != null && value.trim().isNotEmpty
+                      ? value.toUpperCase()
+                      : '-',
+                  style: pw.TextStyle(font: fontBold, fontSize: 7.5)),
+            ),
+          ],
+        );
+      }
+
+      pw.Widget sectionHeader(String title) => pw.Container(
+            width: double.infinity,
+            padding: const pw.EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+            decoration: const pw.BoxDecoration(color: primaryColor),
+            child: pw.Text(title,
+                style: pw.TextStyle(
+                    font: fontBold,
+                    fontSize: 8,
+                    color: PdfColors.white,
+                    letterSpacing: 0.6)),
+          );
+
+      pw.Widget signBox(String label, {String? name}) => pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.center,
+            children: [
+              pw.Text(label,
+                  style: pw.TextStyle(
+                      font: fontBold, fontSize: 8, color: PdfColors.grey800)),
+              pw.SizedBox(height: 28),
+              pw.Container(
+                width: 110,
+                padding: const pw.EdgeInsets.symmetric(
+                    horizontal: 4, vertical: 1),
+                decoration: const pw.BoxDecoration(
+                  border: pw.Border(
+                    bottom: pw.BorderSide(color: PdfColors.grey600, width: 0.5),
+                  ),
+                ),
+                child: pw.Text(name?.toUpperCase() ?? '........................',
+                    textAlign: pw.TextAlign.center,
+                    style: pw.TextStyle(font: fontBold, fontSize: 7)),
+              ),
+            ],
+          );
+
+      pdf.addPage(
+        pw.MultiPage(
+          pageFormat: formatA5Landscape,
+          margin: const pw.EdgeInsets.symmetric(
+            horizontal: 0.5 * PdfPageFormat.cm,
+            vertical: 0.3 * PdfPageFormat.cm,
+          ),
+          build: (pw.Context context) {
+            return [
+              // ── HEADER ──
+              pw.Row(
+                crossAxisAlignment: pw.CrossAxisAlignment.center,
+                children: [
+                  if (pngLogo != null)
+                    pw.Container(
+                      width: 28,
+                      margin: const pw.EdgeInsets.only(right: 6),
+                      child: pw.Image(pngLogo),
+                    ),
+                  pw.Expanded(
+                    child: pw.Column(
+                      crossAxisAlignment: pw.CrossAxisAlignment.start,
+                      children: [
+                        pw.Text('ANANDAM INDONESIA',
+                            style: pw.TextStyle(
+                                font: fontBold,
+                                fontSize: 11,
+                                color: primaryColor,
+                                letterSpacing: 1)),
+                        pw.SizedBox(height: 1),
+                        pw.Text('Toko Komputer, Laptop & Service Terpercaya',
+                            style: pw.TextStyle(
+                                font: fontNormal,
+                                fontSize: 7,
+                                color: PdfColors.grey700)),
+                      ],
+                    ),
+                  ),
+                  pw.Text('SURAT JALAN SERVIS',
+                      style: pw.TextStyle(
+                          font: fontBold,
+                          fontSize: 11,
+                          color: accentColor,
+                          letterSpacing: 0.6)),
+                ],
+              ),
+              pw.SizedBox(height: 1.5),
+              pw.Divider(thickness: 0.8, color: primaryColor),
+              pw.SizedBox(height: 2.5),
+
+              // ── INFO DOKUMEN ──
+              pw.Row(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.Expanded(
+                    flex: 6,
+                    child: pw.Column(
+                      crossAxisAlignment: pw.CrossAxisAlignment.start,
+                      children: [
+                        pw.Text(
+                            'Jl. Affandi No. 17, Soropadan, Condongcatur, Depok, Sleman',
+                            style: pw.TextStyle(
+                                font: fontNormal,
+                                fontSize: 7,
+                                color: PdfColors.grey800)),
+                        pw.Text('Telp. 0274-523539 | WA 085950544597',
+                            style: pw.TextStyle(
+                                font: fontNormal,
+                                fontSize: 7,
+                                color: PdfColors.grey800)),
+                      ],
+                    ),
+                  ),
+                  pw.SizedBox(width: 10),
+                  pw.Expanded(
+                    flex: 5,
+                    child: pw.Container(
+                      decoration: pw.BoxDecoration(
+                        border: pw.Border.all(color: primaryColor, width: 0.3),
+                        color: PdfColors.grey50,
+                      ),
+                      padding: const pw.EdgeInsets.all(3),
+                      child: pw.Column(
+                        crossAxisAlignment: pw.CrossAxisAlignment.start,
+                        children: [
+                          _infoRow('No. Servis', transaksi.noServis ?? '-',
+                              fontNormal, fontBold),
+                          pw.SizedBox(height: 0.5),
+                          _infoRow('Tanggal', tglTerimaFormatted, fontNormal,
+                              fontBold),
+                          pw.SizedBox(height: 0.5),
+                          _infoRow('Pelanggan', transaksi.namaPelanggan ?? '-',
+                              fontNormal, fontBold),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              pw.SizedBox(height: 3),
+
+              // ── DATA BARANG ──
+              sectionHeader('DATA BARANG'),
+              pw.Container(
+                decoration: pw.BoxDecoration(
+                  border: pw.Border.all(color: primaryColor, width: 0.4),
+                ),
+                padding: const pw.EdgeInsets.all(5),
+                child: pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    dataRow(
+                        'Nama Barang',
+                        transaksi.namaBarang ?? transaksi.jenisBarang),
+                    pw.SizedBox(height: 1),
+                    dataRow('SN / Model', transaksi.modelSeri),
+                    pw.SizedBox(height: 1),
+                    dataRow('Kelengkapan', transaksi.kelengkapan),
+                    pw.SizedBox(height: 1),
+                    dataRow('Kerusakan', transaksi.kerusakan),
+                  ],
+                ),
+              ),
+              pw.SizedBox(height: 3),
+
+              // ── TUJUAN PENGIRIMAN (INTERNAL) ──
+              pw.Container(
+                width: double.infinity,
+                padding:
+                    const pw.EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                decoration: const pw.BoxDecoration(color: accentColor),
+                child: pw.Text('TUJUAN PENGIRIMAN (INTERNAL)',
+                    style: pw.TextStyle(
+                        font: fontBold,
+                        fontSize: 8,
+                        color: PdfColors.white,
+                        letterSpacing: 0.6)),
+              ),
+              pw.Container(
+                decoration: pw.BoxDecoration(
+                  border: pw.Border.all(color: accentColor, width: 0.4),
+                ),
+                padding: const pw.EdgeInsets.all(5),
+                child: pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    dataRow('Supplier Pembelian', transaksi.supplierPembelian),
+                    pw.SizedBox(height: 1),
+                    dataRow(
+                        'Distributor Klaim',
+                        transaksi.namaDistributor ??
+                            klaim?.namaDistributor),
+                    pw.SizedBox(height: 1),
+                    dataRow('Alamat Distributor', klaim?.alamatDistributor),
+                    pw.SizedBox(height: 1),
+                    dataRow('No. Nota Supplier', transaksi.noNotaSupplier),
+                    pw.SizedBox(height: 1),
+                    dataRow('No. Resi', klaim?.resiPengiriman),
+                    pw.SizedBox(height: 1),
+                    dataRow('Tanggal Kirim', tglKirimFormatted),
+                  ],
+                ),
+              ),
+              pw.SizedBox(height: 3),
+
+              // ── TANDA TANGAN ──
+              pw.Container(
+                decoration: pw.BoxDecoration(
+                  border: pw.Border.all(color: PdfColors.grey300, width: 0.3),
+                ),
+                padding: const pw.EdgeInsets.all(6),
+                child: pw.Row(
+                  mainAxisAlignment: pw.MainAxisAlignment.spaceAround,
+                  crossAxisAlignment: pw.CrossAxisAlignment.end,
+                  children: [
+                    signBox('Pengirim',
+                        name: transaksi.namaPenerima ??
+                            userStore.displayName),
+                    signBox('Kurir / Ekspedisi'),
+                    signBox('Penerima (Distributor)'),
+                  ],
+                ),
+              ),
+              pw.SizedBox(height: 2),
+              pw.Divider(thickness: 0.4, color: PdfColors.grey400),
+              pw.SizedBox(height: 1),
+              pw.Text(
+                  '* Surat Jalan Servis adalah dokumen internal. Tidak diserahkan ke pelanggan.',
+                  style: pw.TextStyle(font: fontItalic, fontSize: 7)),
+              pw.Text(
+                  '* Dicetak oleh: ${userStore.displayName.toUpperCase()} [${DateFormat('dd/MM/yyyy HH:mm').format(DateTime.now())} WIB]',
+                  style: pw.TextStyle(font: fontItalic, fontSize: 7)),
+            ];
+          },
+        ),
+      );
+
+      final String fileName =
+          'Surat_Jalan_Servis_${transaksi.noServis ?? transaksi.id ?? 'Doc'}.pdf';
+
+      await Printing.layoutPdf(
+        onLayout: (PdfPageFormat format) async => pdf.save(),
+        name: fileName,
+        format: formatA5Landscape,
+      );
+    } catch (e) {
+      debugPrint('[ServisPrintUtils] Error printSuratJalanServis: $e');
       rethrow;
     }
   }

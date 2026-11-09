@@ -346,18 +346,27 @@ class _ModernSearchBarState extends State<ModernSearchBar>
       child: TextField(
         controller: widget.controller,
         focusNode: widget.focusNode,
+        textInputAction: TextInputAction.search,
         onSubmitted: (_) => widget.onSubmitted(),
         onChanged: (_) {},
         decoration: InputDecoration(
           hintText: widget.hintText ?? 'Cari...',
-          prefixIcon: Icon(
-            Icons.search_rounded,
-            color: _isFocused
-                ? theme.colorScheme.primary
-                : theme.colorScheme.onSurfaceVariant,
+          prefixIcon: IconButton(
+            tooltip: 'Cari',
+            icon: Icon(
+              Icons.search_rounded,
+              color: _isFocused
+                  ? theme.colorScheme.primary
+                  : theme.colorScheme.onSurfaceVariant,
+            ),
+            onPressed: widget.onSubmitted,
           ),
-          suffixIcon: _hasText
-              ? IconButton(
+          suffixIcon: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_hasText)
+                IconButton(
+                  tooltip: 'Bersihkan',
                   icon: Icon(
                     Icons.clear,
                     color: theme.colorScheme.onSurfaceVariant,
@@ -365,9 +374,20 @@ class _ModernSearchBarState extends State<ModernSearchBar>
                   onPressed: () {
                     widget.controller.clear();
                     widget.onChanged?.call('');
+                    widget.onSubmitted();
                   },
-                )
-              : null,
+                ),
+              // P1: tombol "Cari" eksplisit (selain Enter) untuk pencarian.
+              IconButton(
+                tooltip: 'Cari',
+                icon: Icon(
+                  Icons.search_rounded,
+                  color: theme.colorScheme.primary,
+                ),
+                onPressed: widget.onSubmitted,
+              ),
+            ],
+          ),
           border: InputBorder.none,
           contentPadding: EdgeInsets.symmetric(
             horizontal: MediaQuery.sizeOf(context).width < 600 ? 12 : 16,

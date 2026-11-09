@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
@@ -69,6 +70,8 @@ class _ItemSnContent extends StatefulWidget {
 class _ItemSnContentState extends State<_ItemSnContent>
     with MigrationSyncMixin, PresenceActionMixin {
   bool _loading = true;
+  CancelToken? _snCancelToken;
+  int _snRequestSeq = 0;
   String? _error;
   List<ItemSerialNumberResponse> _items = [];
   int _page = 0;
@@ -97,7 +100,7 @@ class _ItemSnContentState extends State<_ItemSnContent>
   final _userController = TextEditingController();
 
   Timer? _searchDebounce;
-  static const _searchDebounceDuration = Duration(milliseconds: 450);
+  static const _searchDebounceDuration = Duration(milliseconds: 600);
 
   @override
   void initState() {
@@ -106,7 +109,6 @@ class _ItemSnContentState extends State<_ItemSnContent>
     _restoreFilterState();
     _loadData();
     fetchLastSync();
-    _searchController.addListener(_onSearchChanged);
   }
 
   void _restoreFilterState() {
@@ -144,28 +146,10 @@ class _ItemSnContentState extends State<_ItemSnContent>
     _ItemSnFilterState.isMasuk = _isMasuk;
   }
 
-  void _onSearchChanged() {
-    // TEKNISI: no debounce — hanya trigger saat Enter/Submit
-    final isTeknisi =
-        getIt<CurrentUserStore>().userRole?.toUpperCase() == 'TEKNISI';
-    if (isTeknisi) return;
-
-    _searchDebounce?.cancel();
-    _searchDebounce = Timer(_searchDebounceDuration, () {
-      if (!mounted) return;
-      setState(() {
-        _search = _searchController.text;
-        _page = 0;
-        _persistFilterState();
-      });
-      _loadData();
-    });
-  }
-
   @override
   void dispose() {
     _searchDebounce?.cancel();
-    _searchController.removeListener(_onSearchChanged);
+    _snCancelToken?.cancel('disposed');
     _searchController.dispose();
     _searchFocus.dispose();
     _docIdController.dispose();
@@ -193,6 +177,10 @@ class _ItemSnContentState extends State<_ItemSnContent>
       });
       return;
     }
+    final requestId = ++_snRequestSeq;
+    _snCancelToken?.cancel('superseded');
+    final cancelToken = CancelToken();
+    _snCancelToken = cancelToken;
     setState(() {
       _loading = true;
       _error = null;
@@ -218,6 +206,7 @@ class _ItemSnContentState extends State<_ItemSnContent>
               _startDate?.trim().isNotEmpty == true ? _startDate!.trim() : null,
           endDate:
               _endDate?.trim().isNotEmpty == true ? _endDate!.trim() : null,
+          cancelToken: cancelToken,
         );
       } else {
         response = await api.getSnKeluar(
@@ -235,9 +224,11 @@ class _ItemSnContentState extends State<_ItemSnContent>
               _startDate?.trim().isNotEmpty == true ? _startDate!.trim() : null,
           endDate:
               _endDate?.trim().isNotEmpty == true ? _endDate!.trim() : null,
+          cancelToken: cancelToken,
         );
       }
 
+      if (!mounted || requestId != _snRequestSeq) return;
       if (response['status'] != 200) {
         throw Exception(response['message'] ?? 'Gagal memuat data.');
       }
@@ -286,7 +277,10 @@ class _ItemSnContentState extends State<_ItemSnContent>
         _persistFilterState();
       });
     } catch (e) {
-      if (!mounted) return;
+      if (e is DioException && CancelToken.isCancel(e)) {
+        return;
+      }
+      if (!mounted || requestId != _snRequestSeq) return;
       setState(() {
         _error =
             'Gagal memuat data. Periksa koneksi lalu coba lagi.\nError: $e';
@@ -296,8 +290,9 @@ class _ItemSnContentState extends State<_ItemSnContent>
   }
 
   void _onSearchSubmitted() {
-    _search = _searchController.text;
+    _searchDebounce?.cancel();
     setState(() {
+      _search = _searchController.text.trim();
       _page = 0;
       _persistFilterState();
     });
@@ -548,7 +543,12 @@ class _ItemSnContentState extends State<_ItemSnContent>
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (_loading)
+                    if (_loading && _items.isNotEmpty)
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: 8),
+                        child: LinearProgressIndicator(minHeight: 2),
+                      ),
+                    if (_loading && _items.isEmpty)
                       const Center(
                         child: Padding(
                           padding: EdgeInsets.all(32),
@@ -561,7 +561,7 @@ class _ItemSnContentState extends State<_ItemSnContent>
                       _EmptySection(onRetry: _loadData, isSearchEmpty: !_hasActiveFilters && _search.trim().isEmpty)
                     else
                       _buildContent(),
-                    if (!_loading && _items.isNotEmpty && isMobile) ...[
+                    if (_items.isNotEmpty && isMobile) ...[
                       SizedBox(height: ResponsivePadding.spacingLarge(context)),
                       _PaginationBar(
                         page: _page,

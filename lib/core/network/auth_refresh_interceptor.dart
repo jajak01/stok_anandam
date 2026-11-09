@@ -15,31 +15,38 @@ class AuthRefreshInterceptor extends QueuedInterceptor {
     final responseData = err.response?.data;
     final requestOptions = err.requestOptions;
     final path = requestOptions.uri.path;
+    final isAuthEndpoint =
+        path.contains('auth/refresh') || path.contains('auth/login');
 
-    final bool isDeactivated = responseData is Map &&
-        responseData['message'] != null &&
-        responseData['message'].toString().contains('dinonaktifkan');
+    // Akun dinonaktifkan (403). Pesan bisa berada di top-level atau di dalam
+    // wrapper `data` — backend memakai keduanya pada endpoint berbeda.
+    final message = _extractMessage(responseData)?.toLowerCase() ?? '';
+    final isDeactivated = status == 403 &&
+        (message.contains('dinonaktifkan') ||
+            message.contains('deactivated') ||
+            message.contains('disabled'));
 
     if (isDeactivated) {
       await _forceLogout(toAccessDenied: true);
       return handler.reject(err);
     }
 
-    // 2. Cek apakah ini Token Expired
-    bool isTokenExpired = status == 401 &&
-        responseData is Map &&
-        responseData['message'] == 'Token expired';
+    // Jangan logout karena 401 dari endpoint auth itu sendiri:
+    // - login 401 = kredensial salah (ditampilkan oleh AuthBloc),
+    // - refresh 401 = sesi memang sudah berakhir (ditangani pemanggil).
+    if (isAuthEndpoint) {
+      return handler.next(err);
+    }
+
+    // 2. Cek apakah ini token expired / tidak valid.
+    // Backend membalas: {"code":"TOKEN_EXPIRED",
+    //                    "message":"Sesi habis atau token tidak valid"}.
+    final isTokenExpired = status == 401 && _isTokenExpired(responseData);
 
     if (!isTokenExpired) {
       if (status == 401) {
         await _forceLogout();
       }
-      return handler.next(err);
-    }
-
-    // 3. Hindari Loop
-    if (path.contains('auth/refresh') || path.contains('auth/login')) {
-      await _forceLogout();
       return handler.next(err);
     }
 
@@ -88,6 +95,45 @@ class AuthRefreshInterceptor extends QueuedInterceptor {
     }
 
     return handler.next(err);
+  }
+
+  /// Ambil pesan dari response error. Mendukung wrapper
+  /// `{message, data:{message}}` maupun body datar.
+  static String? _extractMessage(dynamic body) {
+    if (body is String) return body;
+    if (body is! Map) return null;
+    final message = body['message']?.toString();
+    if (message != null && message.trim().isNotEmpty) return message.trim();
+    final data = body['data'];
+    if (data is Map) {
+      final nested = data['message']?.toString();
+      if (nested != null && nested.trim().isNotEmpty) return nested.trim();
+    }
+    return null;
+  }
+
+  /// Deteksi token kedaluwarsa/tidak valid.
+  ///
+  /// Backend mengirim `{"code":"TOKEN_EXPIRED","message":"Sesi habis atau
+  /// token tidak valid"}` (bisa juga dibungkus `data`).
+  static bool _isTokenExpired(dynamic body) {
+    if (body is Map) {
+      final code = body['code']?.toString().toUpperCase();
+      if (code == 'TOKEN_EXPIRED' || code == 'TOKEN_INVALID') return true;
+
+      final data = body['data'];
+      if (data is Map) {
+        final nestedCode = data['code']?.toString().toUpperCase();
+        if (nestedCode == 'TOKEN_EXPIRED' || nestedCode == 'TOKEN_INVALID') {
+          return true;
+        }
+      }
+    }
+
+    final message = _extractMessage(body)?.toLowerCase() ?? '';
+    return message.contains('token expired') ||
+        message.contains('token tidak valid') ||
+        message.contains('sesi habis');
   }
 
   /// Force logout: invalidasi sesi di backend terlebih dahulu, lalu bersihkan local storage.

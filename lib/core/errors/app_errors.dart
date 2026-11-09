@@ -32,12 +32,31 @@ class AppErrors {
     }
   }
 
-  /// Ekstrak pesan dari response body backend (support field `message`, `error`, `errors`).
+  /// Ekstrak pesan dari response body backend.
+  ///
+  /// Backend memakai wrapper `{status, message, data, paging}`. Pada error,
+  /// detail tambahan (mis. `fieldErrors`) ada di dalam `data`, sehingga pesan
+  /// perlu dicari juga di sana sebelum fallback ke field lama.
   static String? _extractBackendMessage(dynamic data) {
     if (data is! Map) return null;
     // Coba field 'message' terlebih dahulu
     final message = data['message']?.toString();
     if (message != null && message.isNotEmpty) return message;
+
+    // Wrapper error: { "data": { "message": ..., "fieldErrors": {...} } }
+    final nested = data['data'];
+    if (nested is Map) {
+      final nestedMessage = nested['message']?.toString();
+      if (nestedMessage != null && nestedMessage.isNotEmpty) {
+        return nestedMessage;
+      }
+      final fieldErrors = nested['fieldErrors'];
+      if (fieldErrors is Map && fieldErrors.isNotEmpty) {
+        final first = fieldErrors.values.first?.toString();
+        if (first != null && first.isNotEmpty) return first;
+      }
+    }
+
     // Coba field 'error'
     final error = data['error']?.toString();
     if (error != null && error.isNotEmpty) return error;
@@ -118,7 +137,9 @@ class AppErrors {
     String fallback = 'Terjadi kesalahan. Coba lagi.',
     String? actionContext,
   }) {
-    if (e is DioException) return userMessageFromDio(e, actionContext: actionContext);
+    if (e is DioException) {
+      return userMessageFromDio(e, actionContext: actionContext);
+    }
     // Jika exception adalah String (throw 'pesan')
     final str = e.toString();
     if (str.startsWith('Exception: ')) {

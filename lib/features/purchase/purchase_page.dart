@@ -38,6 +38,7 @@ class _PurchaseFilterState {
   static int? endDateMillis;
   static List<String> selectedEmpCodes = [];
   static List<String> categories = [];
+  static bool defaultDateApplied = false;
 
   static void reset() {
     search = '';
@@ -50,6 +51,7 @@ class _PurchaseFilterState {
     endDateMillis = null;
     selectedEmpCodes = [];
     categories = [];
+    defaultDateApplied = false;
   }
 }
 
@@ -83,6 +85,8 @@ class _PurchaseContent extends StatefulWidget {
 class _PurchaseContentState extends State<_PurchaseContent>
     with MigrationSyncMixin {
   bool _loading = true;
+  CancelToken? _purchaseCancelToken;
+  int _purchaseRequestSeq = 0;
   String? _error;
   List<Purchase> _items = [];
   int _page = 0;
@@ -102,8 +106,6 @@ class _PurchaseContentState extends State<_PurchaseContent>
   List<String> _allCategories = [];
   final _searchController = TextEditingController();
   final _searchFocus = FocusNode();
-  Timer? _searchDebounce;
-  static const _searchDebounceDuration = Duration(milliseconds: 450);
 
   // Store all employee codes that have ever appeared
   final Set<String> _allEmpCodes = {};
@@ -151,35 +153,34 @@ class _PurchaseContentState extends State<_PurchaseContent>
   void initState() {
     super.initState();
     _restoreFilterState();
+    // P1: default 30 hari terakhir (sekali saja); tombol "Semua" mengosongkan.
+    if (!_PurchaseFilterState.defaultDateApplied &&
+        _startDate == null &&
+        _endDate == null) {
+      _PurchaseFilterState.defaultDateApplied = true;
+      final now = DateTime.now();
+      _startDate = now.subtract(const Duration(days: 30));
+      _endDate = now;
+      _persistFilterState();
+    }
     fetchLastSync();
     _loadAllEmpCodes();
     _loadAllCategories();
     _loadPurchases();
-    _searchController.addListener(_onSearchChanged);
   }
 
-  void _onSearchChanged() {
-    // TEKNISI: no debounce — hanya trigger saat Enter/Submit
-    final isTeknisi =
-        getIt<CurrentUserStore>().userRole?.toUpperCase() == 'TEKNISI';
-    if (isTeknisi) return;
-
-    _searchDebounce?.cancel();
-    _searchDebounce = Timer(_searchDebounceDuration, () {
-      if (!mounted) return;
-      setState(() {
-        _search = _searchController.text;
-        _page = 0;
-        _persistFilterState();
-      });
-      _loadPurchases();
+  void _onSearchSubmitted() {
+    setState(() {
+      _search = _searchController.text.trim();
+      _page = 0;
+      _persistFilterState();
     });
+    _loadPurchases();
   }
 
   @override
   void dispose() {
-    _searchDebounce?.cancel();
-    _searchController.removeListener(_onSearchChanged);
+    _purchaseCancelToken?.cancel('disposed');
     _searchController.dispose();
     _searchFocus.dispose();
     super.dispose();
@@ -252,6 +253,10 @@ class _PurchaseContentState extends State<_PurchaseContent>
       });
       return;
     }
+    final requestId = ++_purchaseRequestSeq;
+    _purchaseCancelToken?.cancel('superseded');
+    final cancelToken = CancelToken();
+    _purchaseCancelToken = cancelToken;
     setState(() {
       _loading = true;
       _error = null;
@@ -271,7 +276,9 @@ class _PurchaseContentState extends State<_PurchaseContent>
         search: _search.trim().isEmpty ? null : _search.trim(),
         searchColumn: _searchColumn == 'ALL' ? null : _searchColumn,
         categories: _selectedCategories.isEmpty ? null : _selectedCategories,
+        cancelToken: cancelToken,
       );
+      if (!mounted || requestId != _purchaseRequestSeq) return;
       final pageData = response.data?.data;
       if (isResponseSuccess(response.data?.status) && pageData != null) {
         var items = _parseContent(pageData.content);
@@ -306,6 +313,15 @@ class _PurchaseContentState extends State<_PurchaseContent>
         });
       }
     } on DioException catch (e) {
+      if (CancelToken.isCancel(e)) {
+        if (mounted && requestId == _purchaseRequestSeq) {
+          setState(() {
+            _loading = false;
+          });
+        }
+        return;
+      }
+      if (!mounted || requestId != _purchaseRequestSeq) return;
       if (e.response?.data is Map) {
         final body = e.response!.data as Map<Object?, Object?>;
         final status = body['status'];
@@ -354,6 +370,7 @@ class _PurchaseContentState extends State<_PurchaseContent>
         _loading = false;
       });
     } catch (e) {
+      if (!mounted || requestId != _purchaseRequestSeq) return;
       setState(() {
         _error = 'Gagal memuat data. Periksa koneksi lalu coba lagi.';
         _loading = false;
@@ -396,15 +413,6 @@ class _PurchaseContentState extends State<_PurchaseContent>
         _loading = false;
       });
     }
-  }
-
-  void _onSearchSubmitted() {
-    _search = _searchController.text;
-    setState(() {
-      _page = 0;
-      _persistFilterState();
-    });
-    _loadPurchases();
   }
 
   Future<void> _pickDate(BuildContext context, bool isStart) async {
@@ -522,8 +530,7 @@ class _PurchaseContentState extends State<_PurchaseContent>
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        if (!_loading &&
-                            _totalGrandSum != null &&
+                        if (_totalGrandSum != null &&
                             _items.isNotEmpty) ...[
                           _SummaryCard(
                             grandSum: _totalGrandSum,
@@ -531,7 +538,12 @@ class _PurchaseContentState extends State<_PurchaseContent>
                           ),
                           const SizedBox(height: 16),
                         ],
-                        if (_loading)
+                        if (_loading && _items.isNotEmpty)
+                          const Padding(
+                            padding: EdgeInsets.only(bottom: 8),
+                            child: LinearProgressIndicator(minHeight: 2),
+                          ),
+                        if (_loading && _items.isEmpty)
                           const Center(
                             child: Padding(
                               padding: EdgeInsets.all(32),
@@ -546,6 +558,8 @@ class _PurchaseContentState extends State<_PurchaseContent>
                           _PurchaseGroupedDeckView(items: _items)
                         else
                           CustomPlutoDataGrid<Purchase>(
+                            key: ValueKey(
+                                'purchase_grid_${_search}_${_page}_${_items.length}_${identityHashCode(_items)}'),
                             data: _items,
                             totalPage: _totalPages,
                             currentPage: _page + 1,
@@ -562,7 +576,7 @@ class _PurchaseContentState extends State<_PurchaseContent>
                             buildRows: (data) =>
                                 PurchaseGridHelper.mapToRows(data),
                           ),
-                        if (!_loading && _items.isNotEmpty && isMobile) ...[
+                        if (_items.isNotEmpty && isMobile) ...[
                           const SizedBox(height: 16),
                           _PaginationBar(
                             page: _page,
@@ -967,6 +981,17 @@ class _FiltersSectionState extends State<_FiltersSection> {
                   refresh();
                 },
                 selected: _endDate != null,
+              ),
+              // P1: pilihan eksplisit "Semua" (tanpa batas tanggal).
+              TextButton(
+                onPressed: () {
+                  setState(() {
+                    _startDate = null;
+                    _endDate = null;
+                  });
+                  refresh();
+                },
+                child: const Text('Semua'),
               ),
             ],
           ),

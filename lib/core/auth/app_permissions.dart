@@ -34,6 +34,7 @@ class AppPermission {
 
   // Servis & Perbaikan
   static const String servis = 'SERVIS';
+  static const String servisPosisi = 'SERVIS_POSISI';
 
   // Lokasi & Tracking
   static const String locationTrack = 'LOCATION_TRACK';
@@ -195,6 +196,12 @@ class AppPermission {
       category: 'Servis & Perbaikan',
       icon: Icons.miscellaneous_services_rounded,
     ),
+    PermissionItem(
+      key: servisPosisi,
+      label: 'Posisi Barang Servis',
+      category: 'Servis & Perbaikan',
+      icon: Icons.inventory_rounded,
+    ),
 
     // Lokasi & Tracking
     PermissionItem(
@@ -317,6 +324,7 @@ class AppPermission {
       return [
         dashboard,
         servis,
+        servisPosisi,
         itemSn,
         memo,
         pengiriman,

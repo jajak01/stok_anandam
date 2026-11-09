@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:stok_anandam/core/auth/current_user_store.dart';
@@ -38,6 +39,8 @@ class _OldSalesContent extends StatefulWidget {
 class _OldSalesContentState extends State<_OldSalesContent>
     with MigrationSyncMixin {
   bool _loading = true;
+  CancelToken? _oldSalesCancelToken;
+  int _oldSalesRequestSeq = 0;
   String? _error;
   List<dynamic> _items = [];
   int _page = 0;
@@ -54,8 +57,6 @@ class _OldSalesContentState extends State<_OldSalesContent>
   String? _selectedEmpCode;
   final _searchController = TextEditingController();
   final _searchFocus = FocusNode();
-  Timer? _searchDebounce;
-  static const _searchDebounceDuration = Duration(milliseconds: 450);
 
   final Set<String> _allEmpCodes = {};
 
@@ -68,31 +69,12 @@ class _OldSalesContentState extends State<_OldSalesContent>
     super.initState();
     _loadAllEmpCodes();
     _loadSales();
-    _searchController.addListener(_onSearchChanged);
     fetchLastSync();
-  }
-
-  void _onSearchChanged() {
-    // TEKNISI: no debounce — hanya trigger saat Enter/Submit
-    final isTeknisi =
-        getIt<CurrentUserStore>().userRole?.toUpperCase() == 'TEKNISI';
-    if (isTeknisi) return;
-
-    _searchDebounce?.cancel();
-    _searchDebounce = Timer(_searchDebounceDuration, () {
-      if (!mounted) return;
-      setState(() {
-        _search = _searchController.text;
-        _page = 0;
-      });
-      _loadSales();
-    });
   }
 
   @override
   void dispose() {
-    _searchDebounce?.cancel();
-    _searchController.removeListener(_onSearchChanged);
+    _oldSalesCancelToken?.cancel('disposed');
     _searchController.dispose();
     _searchFocus.dispose();
     super.dispose();
@@ -135,6 +117,10 @@ class _OldSalesContentState extends State<_OldSalesContent>
       });
       return;
     }
+    final requestId = ++_oldSalesRequestSeq;
+    _oldSalesCancelToken?.cancel('superseded');
+    final cancelToken = CancelToken();
+    _oldSalesCancelToken = cancelToken;
     setState(() {
       _loading = true;
       _error = null;
@@ -155,7 +141,9 @@ class _OldSalesContentState extends State<_OldSalesContent>
             ? null
             : _selectedEmpCode?.trim(),
         search: _search.trim().isEmpty ? null : _search.trim(),
+        cancelToken: cancelToken,
       );
+      if (!mounted || requestId != _oldSalesRequestSeq) return;
 
       final status = response['status'];
       final bodyData = response['data'];
@@ -191,6 +179,10 @@ class _OldSalesContentState extends State<_OldSalesContent>
         });
       }
     } catch (e) {
+      if (e is DioException && CancelToken.isCancel(e)) {
+        return;
+      }
+      if (!mounted || requestId != _oldSalesRequestSeq) return;
       setState(() {
         _error = 'Gagal memuat data. Periksa koneksi lalu coba lagi.';
         _loading = false;
@@ -199,8 +191,8 @@ class _OldSalesContentState extends State<_OldSalesContent>
   }
 
   void _onSearchSubmitted() {
-    _search = _searchController.text;
     setState(() {
+      _search = _searchController.text.trim();
       _page = 0;
     });
     _loadSales();
@@ -288,13 +280,17 @@ class _OldSalesContentState extends State<_OldSalesContent>
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        if (!_loading &&
-                            _totalGrandSum != null &&
+                        if (_totalGrandSum != null &&
                             _items.isNotEmpty) ...[
                           _SummaryCard(grandSum: _totalGrandSum),
                           const SizedBox(height: 16),
                         ],
-                        if (_loading)
+                        if (_loading && _items.isNotEmpty)
+                          const Padding(
+                            padding: EdgeInsets.only(bottom: 8),
+                            child: LinearProgressIndicator(minHeight: 2),
+                          ),
+                        if (_loading && _items.isEmpty)
                           const Center(
                             child: Padding(
                               padding: EdgeInsets.all(32),
@@ -311,6 +307,8 @@ class _OldSalesContentState extends State<_OldSalesContent>
                           _GroupedDeckView(items: _items)
                         else
                           CustomPlutoDataGrid<dynamic>(
+                            key: ValueKey(
+                                'old_sales_grid_${_search}_${_page}_${_items.length}_${identityHashCode(_items)}'),
                             data: _items,
                             totalPage: _totalPages,
                             currentPage: _page + 1,
@@ -326,7 +324,7 @@ class _OldSalesContentState extends State<_OldSalesContent>
                             buildRows: (data) =>
                                 OldSalesGridHelper.mapToRows(data),
                           ),
-                        if (!_loading && _items.isNotEmpty && isMobile) ...[
+                        if (_items.isNotEmpty && isMobile) ...[
                           const SizedBox(height: AppSpacing.md),
                           _PaginationBar(
                             page: _page,

@@ -6,6 +6,7 @@ import 'package:stok_anandam/core/routing/app_router.dart';
 import '../../models/transaksi_servis.dart';
 import '../../providers/klaim_provider.dart';
 import '../../widgets/pagination_bar.dart';
+import 'klaim_rekap_view.dart';
 
 class KlaimGaransiView extends StatefulWidget {
   const KlaimGaransiView({super.key});
@@ -15,6 +16,9 @@ class KlaimGaransiView extends StatefulWidget {
 }
 
 class _KlaimGaransiViewState extends State<KlaimGaransiView> {
+  /// 0 = Daftar Klaim, 1 = Rekap Distributor.
+  int _subTab = 0;
+
   @override
   void initState() {
     super.initState();
@@ -31,124 +35,186 @@ class _KlaimGaransiViewState extends State<KlaimGaransiView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // ─── Toolbar ────────────────────────────────────────────────────────
-        Container(
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              LayoutBuilder(
-                builder: (context, constraints) {
-                  final isCompact = constraints.maxWidth < 520;
-                  return Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Klaim Distributor',
-                              style: theme.textTheme.titleMedium
-                                  ?.copyWith(fontWeight: FontWeight.bold),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              '${provider.klaimList.length} klaim ditemukan',
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (!isCompact)
-                        IconButton.outlined(
-                          onPressed: provider.isLoading
-                              ? null
-                              : () => provider.fetchKlaim(resetPage: true),
-                          icon: provider.isLoading
-                              ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child:
-                                      CircularProgressIndicator(strokeWidth: 2),
-                                )
-                              : const Icon(Icons.refresh_rounded, size: 18),
-                          tooltip: 'Refresh',
-                        ),
-                    ],
-                  );
-                },
-              ),
-              const SizedBox(height: 12),
-              // Summary pills
-              Row(
-                children: [
-                  _SummaryPill(
-                    icon: Icons.pending_actions_rounded,
-                    label: 'Menunggu Kirim',
-                    value: provider.klaimList
-                        .where((e) =>
-                            e.statusTerkini == 'KLAIM_MENUNGGU_PENGIRIMAN')
-                        .length
-                        .toString(),
-                    color: Colors.orange,
-                  ),
-                  const SizedBox(width: 8),
-                  _SummaryPill(
-                    icon: Icons.local_shipping_rounded,
-                    label: 'Dalam Pengiriman',
-                    value: provider.klaimList
-                        .where((e) =>
-                            e.statusTerkini == 'KLAIM_DIKIRIM' ||
-                            e.statusTerkini == 'KLAIM_SUDAH_DIKIRIM')
-                        .length
-                        .toString(),
-                    color: Colors.blue,
-                  ),
-                  const SizedBox(width: 8),
-                  _SummaryPill(
-                    icon: Icons.check_circle_rounded,
-                    label: 'Selesai',
-                    value: provider.klaimList
-                        .where((e) => e.statusTerkini == 'KLAIM_SUDAH_DIAMBIL')
-                        .length
-                        .toString(),
-                    color: Colors.green,
-                  ),
-                ],
-              ),
-              // Search field — triggers debounced server-side search
-              _KlaimSearchField(
-                onChanged: (query) => provider.setSearchQuery(query),
-              ),
-              const SizedBox(height: 8),
-              // Filter tabs
-              _KlaimFilterTabs(
-                selectedTab: provider.selectedTab,
-                onTabChanged: (index) => provider.setSelectedTab(index),
-                counts: _computeCounts(provider),
-              ),
-            ],
-          ),
-        ),
+        _buildHeader(provider, theme),
         Divider(
             height: 1,
             color: theme.colorScheme.outlineVariant.withValues(alpha: 0.5)),
-        // ─── Body ───────────────────────────────────────────────────────────
         Expanded(
-          child: _buildBody(context, provider),
-        ),
-        // Pagination bar
-        PaginationBar(
-          currentPage: provider.currentPage,
-          totalPages: provider.totalPages,
-          hasNext: provider.hasNext,
-          isLoading: provider.isLoading,
-          onPreviousPage: () => provider.goToPage(provider.currentPage - 1),
-          onNextPage: () => provider.goToPage(provider.currentPage + 1),
+          child: _subTab == 0
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildDaftarToolbar(provider, theme),
+                    Expanded(child: _buildBody(context, provider)),
+                    PaginationBar(
+                      currentPage: provider.currentPage,
+                      totalPages: provider.totalPages,
+                      hasNext: provider.hasNext,
+                      isLoading: provider.isLoading,
+                      onPreviousPage: () =>
+                          provider.goToPage(provider.currentPage - 1),
+                      onNextPage: () =>
+                          provider.goToPage(provider.currentPage + 1),
+                    ),
+                  ],
+                )
+              : const KlaimRekapView(),
         ),
       ],
+    );
+  }
+
+  Widget _buildHeader(KlaimProvider provider, ThemeData theme) {
+    final titleBlock = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Klaim Distributor',
+          style: theme.textTheme.titleMedium
+              ?.copyWith(fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          _subTab == 0
+              ? '${provider.klaimList.length} klaim ditemukan'
+              : 'Rekap jumlah klaim per distributor',
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ],
+    );
+
+    final switcher = SegmentedButton<int>(
+      segments: const [
+        ButtonSegment(
+          value: 0,
+          label: Text('Daftar Klaim'),
+          icon: Icon(Icons.view_list_rounded, size: 16),
+        ),
+        ButtonSegment(
+          value: 1,
+          label: Text('Rekap Distributor'),
+          icon: Icon(Icons.summarize_rounded, size: 16),
+        ),
+      ],
+      selected: {_subTab},
+      showSelectedIcon: false,
+      onSelectionChanged: (selection) {
+        setState(() => _subTab = selection.first);
+      },
+    );
+
+    final actions = <Widget>[
+      if (_subTab == 0)
+        IconButton.outlined(
+          onPressed: provider.isLoading
+              ? null
+              : () => provider.fetchKlaim(resetPage: true),
+          icon: provider.isLoading
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.refresh_rounded, size: 18),
+          tooltip: 'Refresh',
+        ),
+      switcher,
+    ];
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 10),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth < 620) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                titleBlock,
+                const SizedBox(height: 10),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (var i = 0; i < actions.length; i++) ...[
+                        if (i > 0) const SizedBox(width: 8),
+                        actions[i],
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            );
+          }
+          return Row(
+            children: [
+              Expanded(child: titleBlock),
+              const SizedBox(width: 12),
+              ...actions,
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildDaftarToolbar(KlaimProvider provider, ThemeData theme) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Summary pills
+          Row(
+            children: [
+              _SummaryPill(
+                icon: Icons.pending_actions_rounded,
+                label: 'Menunggu Kirim',
+                value: provider.klaimList
+                    .where(
+                        (e) => e.statusTerkini == 'KLAIM_MENUNGGU_PENGIRIMAN')
+                    .length
+                    .toString(),
+                color: Colors.orange,
+              ),
+              const SizedBox(width: 8),
+              _SummaryPill(
+                icon: Icons.local_shipping_rounded,
+                label: 'Dalam Pengiriman',
+                value: provider.klaimList
+                    .where((e) =>
+                        e.statusTerkini == 'KLAIM_DIKIRIM' ||
+                        e.statusTerkini == 'KLAIM_SUDAH_DIKIRIM')
+                    .length
+                    .toString(),
+                color: Colors.blue,
+              ),
+              const SizedBox(width: 8),
+              _SummaryPill(
+                icon: Icons.check_circle_rounded,
+                label: 'Selesai',
+                value: provider.klaimList
+                    .where((e) => e.statusTerkini == 'KLAIM_SUDAH_DIAMBIL')
+                    .length
+                    .toString(),
+                color: Colors.green,
+              ),
+            ],
+          ),
+          // Search field — triggers debounced server-side search
+          _KlaimSearchField(
+            onChanged: (query) => provider.setSearchQuery(query),
+          ),
+          const SizedBox(height: 8),
+          // Filter tabs
+          _KlaimFilterTabs(
+            selectedTab: provider.selectedTab,
+            onTabChanged: (index) => provider.setSelectedTab(index),
+            counts: _computeCounts(provider),
+          ),
+        ],
+      ),
     );
   }
 
@@ -294,6 +360,10 @@ class _KlaimGaransiViewState extends State<KlaimGaransiView> {
                 columnWidth: FlexColumnWidth(1.2),
               ),
               DataColumn(
+                label: Text('Distributor'),
+                columnWidth: FlexColumnWidth(1.3),
+              ),
+              DataColumn(
                 label: Text('Status Klaim'),
                 columnWidth: FlexColumnWidth(1.2),
               ),
@@ -323,7 +393,13 @@ class _KlaimGaransiViewState extends State<KlaimGaransiView> {
                   DataCell(Text(t.namaPelanggan ?? '—',
                       overflow: TextOverflow.ellipsis)),
                   DataCell(Text(
-                      '${t.jenisBarang ?? ''} ${t.merek ?? ''}'.trim(),
+                      t.namaBarang ??
+                          '${t.jenisBarang ?? ''} ${t.merek ?? ''}'.trim(),
+                      overflow: TextOverflow.ellipsis)),
+                  DataCell(Text(
+                      (t.namaDistributor?.trim().isNotEmpty ?? false)
+                          ? t.namaDistributor!.trim()
+                          : '—',
                       overflow: TextOverflow.ellipsis)),
                   DataCell(_buildStatusBadge(t.statusTerkini ?? '', theme)),
                   DataCell(_buildHariBadge(t.hariDiDistributor, theme)),
@@ -416,7 +492,9 @@ class _KlaimGaransiViewState extends State<KlaimGaransiView> {
                             children: [
                               Expanded(
                                 child: Text(
-                                  '${t.jenisBarang ?? ''} ${t.merek ?? ''}'.trim(),
+                                  t.namaBarang ??
+                                      '${t.jenisBarang ?? ''} ${t.merek ?? ''}'
+                                          .trim(),
                                   style: theme.textTheme.bodyMedium
                                       ?.copyWith(fontWeight: FontWeight.w600),
                                   maxLines: 1,
@@ -427,6 +505,27 @@ class _KlaimGaransiViewState extends State<KlaimGaransiView> {
                                 const SizedBox(width: 8),
                                 _buildHariBadge(t.hariDiDistributor, theme),
                               ],
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Row(
+                            children: [
+                              Icon(Icons.local_shipping_outlined,
+                                  size: 13,
+                                  color: theme.colorScheme.onSurfaceVariant),
+                              const SizedBox(width: 4),
+                              Expanded(
+                                child: Text(
+                                  (t.namaDistributor?.trim().isNotEmpty ?? false)
+                                      ? t.namaDistributor!.trim()
+                                      : 'Tanpa distributor',
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
                             ],
                           ),
                         ],

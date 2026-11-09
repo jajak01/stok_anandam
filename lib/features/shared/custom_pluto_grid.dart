@@ -61,6 +61,22 @@ class _CustomPlutoDataGridState<T> extends State<CustomPlutoDataGrid<T>>
   );
 
   @override
+  void didUpdateWidget(covariant CustomPlutoDataGrid<T> oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (stateManager != null && !identical(oldWidget.data, widget.data)) {
+      final newRows = widget.buildRows(widget.data);
+      stateManager!.removeAllRows(notify: false);
+      if (newRows.isNotEmpty) {
+        stateManager!.appendRows(newRows);
+      }
+      try {
+        stateManager!.scroll.bodyRowsVertical?.jumpTo(0);
+      } catch (_) {}
+      stateManager!.notifyListeners();
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     super.build(context);
     final theme = Theme.of(context);
@@ -85,6 +101,8 @@ class _CustomPlutoDataGridState<T> extends State<CustomPlutoDataGrid<T>>
           child: SizedBox(
             height: finalGridHeight,
             child: PlutoGrid(
+              key: ValueKey(
+                  '${widget.currentPage}_${widget.totalElements}_${widget.data.length}_${identityHashCode(widget.data)}'),
               columns: widget.buildColumns(context),
               rows: widget.buildRows(widget.data),
               onLoaded: (PlutoGridOnLoadedEvent event) {

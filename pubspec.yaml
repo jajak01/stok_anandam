@@ -2,7 +2,7 @@ name: stok_anandam
 description: "A new Flutter project."
 publish_to: 'none'
 
-version: 1.1.39+40
+version: 1.2.0+41
 
 environment:
   sdk: ^3.5.4
@@ -74,13 +74,26 @@ flutter:
     - assets/images/anandam-logo.svg
     - assets/images/anandamid-logo.svg
     - assets/images/
+  fonts:
+    - family: Inter
+      fonts:
+        - asset: assets/fonts/Inter-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Inter-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Inter-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/Inter-Bold.ttf
+          weight: 700
+        - asset: assets/fonts/Inter-ExtraBold.ttf
+          weight: 800
 
 msix_config:
   display_name: Movva by Anandam
   publisher_display_name: Anandam.id
   identity_name: com.example.stokanandam
   publisher: CN=Anandam, O=Anandam, L=Indonesia, S=DIY, C=ID
-  msix_version: 1.1.39.40
+  msix_version: 1.2.0.41
   logo_path: assets/images/Movva by Anandam.png
   capabilities: internetClient, location, camera
   install_certificate: false

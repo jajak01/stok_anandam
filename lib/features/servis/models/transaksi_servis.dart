@@ -11,6 +11,14 @@ class TransaksiServis extends Equatable {
   final String? noTelepon;
   final String? jenisBarang;
   final String? merek;
+  final String? namaBarang;
+  final String? supplierPembelian;
+  final String? namaDistributor;
+  final String? noNotaSupplier;
+  final String? posisiBarang;
+  final String? posisiSumber;
+  final String? posisiChangedAt;
+  final bool? snVerified;
   final String? modelSeri;
   final String? kelengkapan;
   final String? kerusakan;
@@ -50,6 +58,14 @@ class TransaksiServis extends Equatable {
     this.noTelepon,
     this.jenisBarang,
     this.merek,
+    this.namaBarang,
+    this.supplierPembelian,
+    this.namaDistributor,
+    this.noNotaSupplier,
+    this.posisiBarang,
+    this.posisiSumber,
+    this.posisiChangedAt,
+    this.snVerified,
     this.modelSeri,
     this.kelengkapan,
     this.kerusakan,
@@ -114,6 +130,14 @@ class TransaksiServis extends Equatable {
       noTelepon: json['noTelepon']?.toString() ?? parsedPelanggan?.noTelepon,
       jenisBarang: json['jenisBarang']?.toString(),
       merek: json['merek']?.toString(),
+      namaBarang: json['namaBarang']?.toString(),
+      supplierPembelian: json['supplierPembelian']?.toString(),
+      namaDistributor: json['namaDistributor']?.toString(),
+      noNotaSupplier: json['noNotaSupplier']?.toString(),
+      posisiBarang: json['posisiBarang']?.toString(),
+      posisiSumber: json['posisiSumber']?.toString(),
+      posisiChangedAt: json['posisiChangedAt']?.toString(),
+      snVerified: json['snVerified'] as bool?,
       modelSeri: json['modelSeri']?.toString(),
       kelengkapan: json['kelengkapan']?.toString(),
       kerusakan: json['kerusakan']?.toString(),
@@ -149,6 +173,10 @@ class TransaksiServis extends Equatable {
       if (pelangganId != null) 'pelangganId': pelangganId,
       if (jenisBarang != null) 'jenisBarang': jenisBarang,
       if (merek != null) 'merek': merek,
+      if (namaBarang != null) 'namaBarang': namaBarang,
+      if (supplierPembelian != null) 'supplierPembelian': supplierPembelian,
+      if (namaDistributor != null) 'namaDistributor': namaDistributor,
+      if (noNotaSupplier != null) 'noNotaSupplier': noNotaSupplier,
       if (modelSeri != null) 'modelSeri': modelSeri,
       if (kelengkapan != null) 'kelengkapan': kelengkapan,
       if (kerusakan != null) 'kerusakan': kerusakan,
@@ -198,5 +226,13 @@ class TransaksiServis extends Equatable {
         noServis,
         trackingToken,
         statusTerkini,
+        posisiBarang,
+        posisiSumber,
+        posisiChangedAt,
+        namaBarang,
+        namaDistributor,
+        supplierPembelian,
+        noNotaSupplier,
+        updatedAt,
       ];
 }

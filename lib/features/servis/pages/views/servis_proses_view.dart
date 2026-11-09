@@ -404,8 +404,12 @@ class _ServisBodyState extends State<_ServisBody> {
                 columnWidth: FlexColumnWidth(1.3),
               ),
               DataColumn(
+                label: Text('Distributor'),
+                columnWidth: FlexColumnWidth(1.1),
+              ),
+              DataColumn(
                 label: Text('Keluhan'),
-                columnWidth: FlexColumnWidth(2.0),
+                columnWidth: FlexColumnWidth(1.7),
               ),
               DataColumn(
                 label: Text('Status'),
@@ -436,8 +440,19 @@ class _ServisBodyState extends State<_ServisBody> {
                   DataCell(Text(t.namaPelanggan ?? '—',
                       overflow: TextOverflow.ellipsis)),
                   DataCell(Text(
-                      '${t.jenisBarang ?? ''} ${t.merek ?? ''}'.trim(),
+                      t.namaBarang ?? '${t.jenisBarang ?? ''} ${t.merek ?? ''}'.trim(),
                       overflow: TextOverflow.ellipsis)),
+                  DataCell(Text(
+                    (t.namaDistributor?.trim().isNotEmpty ?? false)
+                        ? t.namaDistributor!
+                        : '—',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: (t.namaDistributor?.trim().isNotEmpty ?? false)
+                          ? theme.colorScheme.onSurface
+                          : theme.colorScheme.outline,
+                    ),
+                  )),
                   DataCell(
                     SizedBox(
                       width: 200,
@@ -572,12 +587,33 @@ class _ServisBodyState extends State<_ServisBody> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            '${t.jenisBarang ?? ''} ${t.merek ?? ''}'.trim(),
+                            t.namaBarang ?? '${t.jenisBarang ?? ''} ${t.merek ?? ''}'.trim(),
                             style: theme.textTheme.bodyMedium
                                 ?.copyWith(fontWeight: FontWeight.w600),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
+                          if (t.namaDistributor?.trim().isNotEmpty ?? false) ...[
+                            const SizedBox(height: 2),
+                            Row(
+                              children: [
+                                Icon(Icons.local_shipping_outlined,
+                                    size: 13,
+                                    color: theme.colorScheme.onSurfaceVariant),
+                                const SizedBox(width: 4),
+                                Expanded(
+                                  child: Text(
+                                    'Distributor: ${t.namaDistributor!.trim()}',
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                        color:
+                                            theme.colorScheme.onSurfaceVariant),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
                         ],
                       ),
                     ),

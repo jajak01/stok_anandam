@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:stok_anandam/core/auth/current_user_store.dart';
@@ -37,6 +38,8 @@ class _OldPurchaseContent extends StatefulWidget {
 class _OldPurchaseContentState extends State<_OldPurchaseContent>
     with MigrationSyncMixin {
   bool _loading = true;
+  CancelToken? _oldPurchaseCancelToken;
+  int _oldPurchaseRequestSeq = 0;
   String? _error;
   List<dynamic> _items = [];
   int _page = 0;
@@ -52,38 +55,25 @@ class _OldPurchaseContentState extends State<_OldPurchaseContent>
   DateTime? _endDate;
   final _searchController = TextEditingController();
   final _searchFocus = FocusNode();
-  Timer? _searchDebounce;
-  static const _searchDebounceDuration = Duration(milliseconds: 450);
 
   @override
   void initState() {
     super.initState();
     _loadPurchase();
-    _searchController.addListener(_onSearchChanged);
     fetchLastSync();
   }
 
-  void _onSearchChanged() {
-    // TEKNISI: no debounce — hanya trigger saat Enter/Submit
-    final isTeknisi =
-        getIt<CurrentUserStore>().userRole?.toUpperCase() == 'TEKNISI';
-    if (isTeknisi) return;
-
-    _searchDebounce?.cancel();
-    _searchDebounce = Timer(_searchDebounceDuration, () {
-      if (!mounted) return;
-      setState(() {
-        _search = _searchController.text;
-        _page = 0;
-      });
-      _loadPurchase();
+  void _onSearchSubmitted() {
+    setState(() {
+      _search = _searchController.text.trim();
+      _page = 0;
     });
+    _loadPurchase();
   }
 
   @override
   void dispose() {
-    _searchDebounce?.cancel();
-    _searchController.removeListener(_onSearchChanged);
+    _oldPurchaseCancelToken?.cancel('disposed');
     _searchController.dispose();
     _searchFocus.dispose();
     super.dispose();
@@ -109,6 +99,10 @@ class _OldPurchaseContentState extends State<_OldPurchaseContent>
       });
       return;
     }
+    final requestId = ++_oldPurchaseRequestSeq;
+    _oldPurchaseCancelToken?.cancel('superseded');
+    final cancelToken = CancelToken();
+    _oldPurchaseCancelToken = cancelToken;
     setState(() {
       _loading = true;
       _error = null;
@@ -123,7 +117,9 @@ class _OldPurchaseContentState extends State<_OldPurchaseContent>
         startDate: _formatDateParam(_startDate),
         endDate: _formatDateParam(_endDate),
         search: _search.trim().isEmpty ? null : _search.trim(),
+        cancelToken: cancelToken,
       );
+      if (!mounted || requestId != _oldPurchaseRequestSeq) return;
 
       if (isResponseSuccess(response['status']) && response['data'] != null) {
         final data = response['data'] as Map? ?? {};
@@ -154,6 +150,10 @@ class _OldPurchaseContentState extends State<_OldPurchaseContent>
         });
       }
     } catch (e) {
+      if (e is DioException && CancelToken.isCancel(e)) {
+        return;
+      }
+      if (!mounted || requestId != _oldPurchaseRequestSeq) return;
       setState(() {
         _error = 'Gagal memuat data. Periksa koneksi lalu coba lagi.';
         _loading = false;
@@ -201,7 +201,7 @@ class _OldPurchaseContentState extends State<_OldPurchaseContent>
               child: _FiltersSection(
             searchController: _searchController,
             searchFocus: _searchFocus,
-            onSearchSubmitted: _loadPurchase,
+            onSearchSubmitted: _onSearchSubmitted,
             sortBy: _sortBy,
             direction: _direction,
             size: _size,
@@ -233,14 +233,17 @@ class _OldPurchaseContentState extends State<_OldPurchaseContent>
                 child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      if (!_loading &&
-                          _totalGrandSum != null &&
+                      if (_totalGrandSum != null &&
                           _items.isNotEmpty) ...[
                         _SummaryCard(
                             grandSum: _totalGrandSum, totalQty: _totalQty),
                         const SizedBox(height: 16),
                       ],
-                      if (_loading)
+                      if (_loading && _items.isNotEmpty)
+                        const Padding(
+                            padding: EdgeInsets.only(bottom: 8),
+                            child: LinearProgressIndicator(minHeight: 2)),
+                      if (_loading && _items.isEmpty)
                         const Center(
                             child: Padding(
                                 padding: EdgeInsets.all(32),
@@ -255,6 +258,8 @@ class _OldPurchaseContentState extends State<_OldPurchaseContent>
                         _GroupedDeckView(items: _items)
                       else
                         CustomPlutoDataGrid<dynamic>(
+                          key: ValueKey(
+                              'old_purchase_grid_${_search}_${_page}_${_items.length}_${identityHashCode(_items)}'),
                           data: _items,
                           totalPage: _totalPages,
                           currentPage: _page + 1,
@@ -270,7 +275,7 @@ class _OldPurchaseContentState extends State<_OldPurchaseContent>
                           buildRows: (data) =>
                               OldPurchaseGridHelper.mapToRows(data),
                         ),
-                      if (!_loading && _items.isNotEmpty && isMobile) ...[
+                      if (_items.isNotEmpty && isMobile) ...[
                         const SizedBox(height: 16),
                         _PaginationBar(
                           page: _page,

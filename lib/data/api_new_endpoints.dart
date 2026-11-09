@@ -255,6 +255,7 @@ class ApiNewEndpoints {
     String? sn,
     String? startDate,
     String? endDate,
+    CancelToken? cancelToken,
   }) async {
     final queryParams = <String, dynamic>{
       'page': page,
@@ -272,6 +273,7 @@ class ApiNewEndpoints {
     final response = await _dio.get<Map<String, dynamic>>(
       '/api/sn/masuk',
       queryParameters: queryParams,
+      cancelToken: cancelToken,
     );
     return response.data ?? {};
   }
@@ -289,6 +291,7 @@ class ApiNewEndpoints {
     String? sn,
     String? startDate,
     String? endDate,
+    CancelToken? cancelToken,
   }) async {
     final queryParams = <String, dynamic>{
       'page': page,
@@ -306,6 +309,18 @@ class ApiNewEndpoints {
     final response = await _dio.get<Map<String, dynamic>>(
       '/api/sn/keluar',
       queryParameters: queryParams,
+      cancelToken: cancelToken,
+    );
+    return response.data ?? {};
+  }
+
+  /// GET /api/sn/verify?sn=...
+  /// Verifikasi satu SN (exact match) sekaligus: SN Masuk (BL), SN Keluar (JL),
+  /// dan Data Warehouse Item SN (BL lama). Satu round-trip, tanpa count query.
+  Future<Map<String, dynamic>> verifySn({required String sn}) async {
+    final response = await _dio.get<Map<String, dynamic>>(
+      '/api/sn/verify',
+      queryParameters: {'sn': sn},
     );
     return response.data ?? {};
   }
@@ -320,6 +335,7 @@ class ApiNewEndpoints {
     String? startDate,
     String? endDate,
     String? empCode,
+    CancelToken? cancelToken,
   }) async {
     final queryParams = <String, dynamic>{
       'page': page,
@@ -334,6 +350,7 @@ class ApiNewEndpoints {
     final response = await _dio.get<Map<String, dynamic>>(
       '/api/v1/old-data/sales',
       queryParameters: queryParams,
+      cancelToken: cancelToken,
     );
     return response.data ?? {};
   }
@@ -347,6 +364,7 @@ class ApiNewEndpoints {
     String? search,
     String? startDate,
     String? endDate,
+    CancelToken? cancelToken,
   }) async {
     final queryParams = <String, dynamic>{
       'page': page,
@@ -360,6 +378,7 @@ class ApiNewEndpoints {
     final response = await _dio.get<Map<String, dynamic>>(
       '/api/v1/old-data/purchase',
       queryParameters: queryParams,
+      cancelToken: cancelToken,
     );
     return response.data ?? {};
   }
@@ -374,6 +393,7 @@ class ApiNewEndpoints {
     String? type,
     String? startDate,
     String? endDate,
+    CancelToken? cancelToken,
   }) async {
     final queryParams = <String, dynamic>{
       'page': page,
@@ -388,6 +408,7 @@ class ApiNewEndpoints {
     final response = await _dio.get<Map<String, dynamic>>(
       '/api/v1/old-data/item-sn',
       queryParameters: queryParams,
+      cancelToken: cancelToken,
     );
     return response.data ?? {};
   }
@@ -457,7 +478,11 @@ class ApiNewEndpoints {
     final response = await _dio.get<List<int>>(
       '/api/v1/sales/export',
       queryParameters: queryParams,
-      options: Options(responseType: ResponseType.bytes),
+      // Export boleh lebih lama dari timeout search (20 dtk).
+      options: Options(
+        responseType: ResponseType.bytes,
+        receiveTimeout: const Duration(minutes: 5),
+      ),
     );
     return response.data ?? [];
   }
@@ -479,7 +504,11 @@ class ApiNewEndpoints {
     final response = await _dio.get<List<int>>(
       '/api/v1/purchases/export',
       queryParameters: queryParams,
-      options: Options(responseType: ResponseType.bytes),
+      // Export boleh lebih lama dari timeout search (20 dtk).
+      options: Options(
+        responseType: ResponseType.bytes,
+        receiveTimeout: const Duration(minutes: 5),
+      ),
     );
     return response.data ?? [];
   }
@@ -1841,8 +1870,29 @@ class ApiNewEndpoints {
 
   // ─── AUTH HEARTBEAT ───────────────────────────────────────────────
   /// POST /api/v1/auth/heartbeat — kirim sinyal user masih aktif (online).
+  ///
+  /// Response sukses: `{"status":200,"message":"Heartbeat OK","data":"OK"}`.
+  /// Response 401: `{"code":"TOKEN_EXPIRED","message":"Sesi habis atau token
+  /// tidak valid"}` — ditangani AuthRefreshInterceptor (refresh lalu retry).
   Future<void> heartbeat() async {
-    await _dio.post('/api/v1/auth/heartbeat');
+    final response = await _dio.post<Map<String, dynamic>>(
+      '/api/v1/auth/heartbeat',
+    );
+    final body = response.data;
+    if (body == null) return;
+
+    final rawStatus = body['status'];
+    final status = rawStatus is int
+        ? rawStatus
+        : int.tryParse(rawStatus?.toString() ?? '');
+    if (status != null && status != 200) {
+      throw DioException(
+        requestOptions: response.requestOptions,
+        response: response,
+        type: DioExceptionType.badResponse,
+        message: body['message']?.toString(),
+      );
+    }
   }
 
   // ─── PIUTANG ──────────────────────────────────────────────────────
@@ -1907,7 +1957,11 @@ class ApiNewEndpoints {
     final response = await _dio.get<List<int>>(
       '/api/v1/piutang/export',
       queryParameters: query,
-      options: Options(responseType: ResponseType.bytes),
+      // Export boleh lebih lama dari timeout search (20 dtk).
+      options: Options(
+        responseType: ResponseType.bytes,
+        receiveTimeout: const Duration(minutes: 5),
+      ),
     );
     return response.data ?? [];
   }
@@ -2001,7 +2055,11 @@ class ApiNewEndpoints {
     final response = await _dio.get<List<int>>(
       '/api/v1/hutang/export',
       queryParameters: query,
-      options: Options(responseType: ResponseType.bytes),
+      // Export boleh lebih lama dari timeout search (20 dtk).
+      options: Options(
+        responseType: ResponseType.bytes,
+        receiveTimeout: const Duration(minutes: 5),
+      ),
     );
     return response.data ?? [];
   }
@@ -2503,6 +2561,8 @@ class ItemSerialNumberResponse {
   final String? user;
   final String? itemName;
   final String? sn;
+  final String? supplier;
+  final String? docType;
 
   ItemSerialNumberResponse({
     this.tanggal,
@@ -2510,6 +2570,8 @@ class ItemSerialNumberResponse {
     this.user,
     this.itemName,
     this.sn,
+    this.supplier,
+    this.docType,
   });
 
   factory ItemSerialNumberResponse.fromJson(Map<String, dynamic> json) {
@@ -2523,6 +2585,8 @@ class ItemSerialNumberResponse {
           json['user']?.toString(),
       itemName: json['itemName']?.toString(),
       sn: json['sn']?.toString(),
+      supplier: json['supplier']?.toString(),
+      docType: json['docType']?.toString(),
     );
   }
 }

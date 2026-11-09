@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:stok_anandam/core/auth/current_user_store.dart';
@@ -26,6 +27,8 @@ class OldItemSnPage extends StatefulWidget {
 
 class _OldItemSnPageState extends State<OldItemSnPage> with MigrationSyncMixin {
   bool _loading = true;
+  CancelToken? _oldSnCancelToken;
+  int _oldSnRequestSeq = 0;
   String? _error;
   List<dynamic> _items = [];
   int _page = 0;
@@ -40,33 +43,25 @@ class _OldItemSnPageState extends State<OldItemSnPage> with MigrationSyncMixin {
   DateTime? _endDate;
   final _searchController = TextEditingController();
   final _searchFocus = FocusNode();
-  Timer? _searchDebounce;
 
   @override
   void initState() {
     super.initState();
     _loadData();
     fetchLastSync();
-    _searchController.addListener(() {
-      final isTeknisi =
-          getIt<CurrentUserStore>().userRole?.toUpperCase() == 'TEKNISI';
-      if (isTeknisi) return;
+  }
 
-      _searchDebounce?.cancel();
-      _searchDebounce = Timer(const Duration(milliseconds: 500), () {
-        if (mounted) {
-          setState(() {
-            _search = _searchController.text;
-            _page = 0;
-          });
-          _loadData();
-        }
-      });
+  void _onSearchSubmitted() {
+    setState(() {
+      _search = _searchController.text.trim();
+      _page = 0;
     });
+    _loadData();
   }
 
   @override
   void dispose() {
+    _oldSnCancelToken?.cancel('disposed');
     _searchController.dispose();
     _searchFocus.dispose();
     super.dispose();
@@ -84,6 +79,10 @@ class _OldItemSnPageState extends State<OldItemSnPage> with MigrationSyncMixin {
       });
       return;
     }
+    final requestId = ++_oldSnRequestSeq;
+    _oldSnCancelToken?.cancel('superseded');
+    final cancelToken = CancelToken();
+    _oldSnCancelToken = cancelToken;
     setState(() {
       _loading = true;
       _error = null;
@@ -103,7 +102,9 @@ class _OldItemSnPageState extends State<OldItemSnPage> with MigrationSyncMixin {
         endDate: _endDate != null
             ? '${_endDate!.year}-${_endDate!.month.toString().padLeft(2, '0')}-${_endDate!.day.toString().padLeft(2, '0')}'
             : null,
+        cancelToken: cancelToken,
       );
+      if (!mounted || requestId != _oldSnRequestSeq) return;
 
       if (isResponseSuccess(response['status'])) {
         var data = response['data'] as List? ?? [];
@@ -134,6 +135,10 @@ class _OldItemSnPageState extends State<OldItemSnPage> with MigrationSyncMixin {
         });
       }
     } catch (e) {
+      if (e is DioException && CancelToken.isCancel(e)) {
+        return;
+      }
+      if (!mounted || requestId != _oldSnRequestSeq) return;
       setState(() {
         _error = 'Terjadi kesalahan';
         _loading = false;
@@ -190,7 +195,7 @@ class _OldItemSnPageState extends State<OldItemSnPage> with MigrationSyncMixin {
             searchBar: ModernSearchBar(
               controller: _searchController,
               focusNode: _searchFocus,
-              onSubmitted: () => _loadData(),
+              onSubmitted: _onSearchSubmitted,
               hintText: 'Cari SN, Doc ID...',
             ),
             filterTitle: 'Filter',
@@ -241,7 +246,11 @@ class _OldItemSnPageState extends State<OldItemSnPage> with MigrationSyncMixin {
               child: SingleChildScrollView(
                 physics: const AlwaysScrollableScrollPhysics(),
                 child: Column(children: [
-                  if (_loading)
+                  if (_loading && _items.isNotEmpty)
+                    const Padding(
+                        padding: EdgeInsets.only(bottom: 8),
+                        child: LinearProgressIndicator(minHeight: 2)),
+                  if (_loading && _items.isEmpty)
                     const CircularProgressIndicator()
                   else if (_error != null)
                     Text(_error!)
@@ -272,6 +281,8 @@ class _OldItemSnPageState extends State<OldItemSnPage> with MigrationSyncMixin {
                             ))
                   else
                     CustomPlutoDataGrid<dynamic>(
+                      key: ValueKey(
+                          'old_item_sn_grid_${_search}_${_page}_${_items.length}_${identityHashCode(_items)}'),
                       data: _items,
                       totalPage: _totalPages,
                       currentPage: _page + 1,

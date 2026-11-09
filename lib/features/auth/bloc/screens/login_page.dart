@@ -1,4 +1,5 @@
-import 'dart:ui';
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -7,12 +8,14 @@ import 'package:stok_anandam/core/auth/current_user_store.dart';
 import 'package:stok_anandam/core/widgets/app_feedback.dart';
 import 'package:stok_anandam/core/widgets/app_version_label.dart';
 import 'package:stok_anandam/core/routing/app_router.dart';
+import 'package:stok_anandam/core/services/heartbeat_service.dart';
 import 'package:stok_anandam/injection.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:stok_anandam/token_storage.dart';
+
 import '../../../Biometric/api/biometric_api.dart';
 import '../../../Biometric/repositories/biometric_repository.dart';
 import '../../../Biometric/services/biometric_crypto_service.dart';
@@ -91,12 +94,22 @@ class _LoginPageState extends State<LoginPage> {
             ),
           ),
 
-          // Gaussian Blur Overlay
+          // Static translucent overlay. Replaces the full-screen
+          // BackdropFilter blur (sigma 75) which was too expensive on
+          // low-end GPUs.
           Positioned.fill(
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 75, sigmaY: 75),
-              child: Container(
-                color: Colors.white.withValues(alpha: 0.35),
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.white.withValues(alpha: 0.45),
+                      Colors.white.withValues(alpha: 0.25),
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
@@ -119,14 +132,16 @@ class _LoginPageState extends State<LoginPage> {
 
                   final userRole =
                       getIt<CurrentUserStore>().userRole?.toUpperCase();
-                  if (userRole == null) return;
 
+                  // Jika /auth/me belum selesai/lambat, jangan tahan user di
+                  // halaman login. Fallback ke halaman stok, sama seperti role
+                  // yang tidak dikenali.
                   if (userRole == 'TEKNISI' || userRole == 'DELIVERY') {
                     context.go(AppRoutes.pengiriman);
-                  } else if (userRole.contains('NOTA')) {
+                  } else if (userRole != null && userRole.contains('NOTA')) {
                     context.go(AppRoutes.memo);
                   } else if (userRole == 'GUDANG' ||
-                      userRole.startsWith('MARKETING')) {
+                      (userRole != null && userRole.startsWith('MARKETING'))) {
                     context.go(AppRoutes.stok);
                   } else {
                     context.go(AppRoutes.stok);
@@ -173,47 +188,56 @@ class _LoginPageState extends State<LoginPage> {
                                   mainAxisAlignment: MainAxisAlignment.center,
                                   children: [
                                     ConstrainedBox(
-                                      constraints:
-                                          const BoxConstraints(maxWidth: 460),
+                                      constraints: const BoxConstraints(
+                                        maxWidth: 460,
+                                      ),
                                       child: _FormPanel(
                                         userController: _userController,
                                         passController: _passController,
                                         obscurePassword: _obscurePassword,
-                                        onTogglePassword: () => setState(() =>
-                                            _obscurePassword =
-                                                !_obscurePassword),
+                                        onTogglePassword: () => setState(
+                                          () => _obscurePassword =
+                                              !_obscurePassword,
+                                        ),
                                         isLoading: state is AuthLoading,
                                         onSubmit: () {
                                           context.read<AuthBloc>().add(
                                                 LoginSubmitted(
-                                                    _userController.text,
-                                                    _passController.text),
+                                                  _userController.text,
+                                                  _passController.text,
+                                                ),
                                               );
                                         },
                                       ),
                                     ),
                                     const SizedBox(width: 32),
                                     ConstrainedBox(
-                                      constraints:
-                                          const BoxConstraints(maxWidth: 420),
+                                      constraints: const BoxConstraints(
+                                        maxWidth: 420,
+                                      ),
                                       child: const _IllustrationPanel(),
                                     ),
                                   ],
                                 )
                               : ConstrainedBox(
-                                  constraints:
-                                      const BoxConstraints(maxWidth: 440),
+                                  constraints: const BoxConstraints(
+                                    maxWidth: 440,
+                                  ),
                                   child: _FormPanel(
                                     userController: _userController,
                                     passController: _passController,
                                     obscurePassword: _obscurePassword,
-                                    onTogglePassword: () => setState(() =>
-                                        _obscurePassword = !_obscurePassword),
+                                    onTogglePassword: () => setState(
+                                      () =>
+                                          _obscurePassword = !_obscurePassword,
+                                    ),
                                     isLoading: state is AuthLoading,
                                     onSubmit: () {
                                       context.read<AuthBloc>().add(
-                                            LoginSubmitted(_userController.text,
-                                                _passController.text),
+                                            LoginSubmitted(
+                                              _userController.text,
+                                              _passController.text,
+                                            ),
                                           );
                                     },
                                   ),
@@ -250,10 +274,7 @@ class _ServerBusyBanner extends StatelessWidget {
   final String message;
   final bool isRetrying;
 
-  const _ServerBusyBanner({
-    required this.message,
-    this.isRetrying = false,
-  });
+  const _ServerBusyBanner({required this.message, this.isRetrying = false});
 
   @override
   Widget build(BuildContext context) {
@@ -389,8 +410,7 @@ class _FormPanelState extends State<_FormPanel> {
         deviceId = 'device-fallback';
       }
 
-      final hasKeys =
-          await _biometricRepository.isBiometricAvailable(deviceId);
+      final hasKeys = await _biometricRepository.isBiometricAvailable(deviceId);
 
       if (mounted) {
         setState(() {
@@ -407,7 +427,9 @@ class _FormPanelState extends State<_FormPanel> {
   Future<void> _handleBiometricLogin() async {
     if (!_canCheckBiometrics) {
       AppFeedback.showError(
-          context, 'Perangkat Anda tidak mendukung autentikasi biometrik.');
+        context,
+        'Perangkat Anda tidak mendukung autentikasi biometrik.',
+      );
       return;
     }
 
@@ -416,11 +438,14 @@ class _FormPanelState extends State<_FormPanel> {
         await showDialog<bool>(
           context: context,
           builder: (context) => AlertDialog(
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+            ),
             backgroundColor: Colors.white.withValues(alpha: 0.95),
-            title: const Text('Biometrik Belum Aktif',
-                style: TextStyle(fontWeight: FontWeight.bold)),
+            title: const Text(
+              'Biometrik Belum Aktif',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
             content: const Text(
               'Untuk menggunakan login biometrik, silakan:\n\n'
               '1. Login menggunakan username & password\n'
@@ -431,8 +456,10 @@ class _FormPanelState extends State<_FormPanel> {
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(context),
-                child: const Text('Mengerti',
-                    style: TextStyle(fontWeight: FontWeight.bold)),
+                child: const Text(
+                  'Mengerti',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
               ),
             ],
           ),
@@ -453,7 +480,9 @@ class _FormPanelState extends State<_FormPanel> {
       if (!authenticated) {
         if (mounted) {
           AppFeedback.showError(
-              context, 'Autentikasi biometrik dibatalkan atau gagal.');
+            context,
+            'Autentikasi biometrik dibatalkan atau gagal.',
+          );
         }
         setState(() {
           _isLoadingBiometric = false;
@@ -463,6 +492,10 @@ class _FormPanelState extends State<_FormPanel> {
 
       final token = await _biometricRepository.loginWithBiometric(_deviceId!);
       await getIt<TokenStorage>().setTokens(accessToken: token);
+
+      // Login biometrik juga harus mengaktifkan heartbeat (status ONLINE).
+      HeartbeatService.instance.start();
+      unawaited(HeartbeatService.instance.pingNow());
 
       try {
         await getIt<CurrentUserStore>().loadFromApi().timeout(
@@ -651,23 +684,32 @@ class _FormPanelState extends State<_FormPanel> {
             style: const TextStyle(fontSize: 14, color: Color(0xFF1E293B)),
             decoration: InputDecoration(
               hintText: 'Masukkan username',
-              hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 14),
+              hintStyle: const TextStyle(
+                color: Color(0xFF94A3B8),
+                fontSize: 14,
+              ),
               filled: true,
               fillColor: Colors.white.withValues(alpha: 0.6),
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(16),
-                borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.8)),
+                borderSide: BorderSide(
+                  color: Colors.white.withValues(alpha: 0.8),
+                ),
               ),
               enabledBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(16),
-                borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.9)),
+                borderSide: BorderSide(
+                  color: Colors.white.withValues(alpha: 0.9),
+                ),
               ),
               focusedBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(16),
                 borderSide: BorderSide(color: primaryColor, width: 1.8),
               ),
-              contentPadding:
-                  const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 18,
+                vertical: 16,
+              ),
             ),
             textInputAction: TextInputAction.next,
             onSubmitted: (_) => _passwordFocusNode.requestFocus(),
@@ -692,23 +734,32 @@ class _FormPanelState extends State<_FormPanel> {
             style: const TextStyle(fontSize: 14, color: Color(0xFF1E293B)),
             decoration: InputDecoration(
               hintText: 'Masukkan password',
-              hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 14),
+              hintStyle: const TextStyle(
+                color: Color(0xFF94A3B8),
+                fontSize: 14,
+              ),
               filled: true,
               fillColor: Colors.white.withValues(alpha: 0.6),
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(16),
-                borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.8)),
+                borderSide: BorderSide(
+                  color: Colors.white.withValues(alpha: 0.8),
+                ),
               ),
               enabledBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(16),
-                borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.9)),
+                borderSide: BorderSide(
+                  color: Colors.white.withValues(alpha: 0.9),
+                ),
               ),
               focusedBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(16),
                 borderSide: BorderSide(color: primaryColor, width: 1.8),
               ),
-              contentPadding:
-                  const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 18,
+                vertical: 16,
+              ),
               suffixIcon: IconButton(
                 icon: Icon(
                   widget.obscurePassword
@@ -795,8 +846,11 @@ class _FormPanelState extends State<_FormPanel> {
                               color: primaryColor,
                             ),
                           )
-                        : Icon(Icons.fingerprint_rounded,
-                            size: 26, color: primaryColor),
+                        : Icon(
+                            Icons.fingerprint_rounded,
+                            size: 26,
+                            color: primaryColor,
+                          ),
                   ),
                 ),
               ),
@@ -865,7 +919,12 @@ class _IllustrationPanel extends StatelessWidget {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 20),
             decoration: BoxDecoration(
-              color: const Color.fromARGB(255, 108, 153, 221).withValues(alpha: 0.8),
+              color: const Color.fromARGB(
+                255,
+                108,
+                153,
+                221,
+              ).withValues(alpha: 0.8),
               borderRadius: BorderRadius.circular(24), // Box instead of Circle
               boxShadow: [
                 BoxShadow(
@@ -879,7 +938,7 @@ class _IllustrationPanel extends StatelessWidget {
               'assets/images/anandam-logo.svg',
               width: 180, // Allow horizontal space for the full logo
             ),
-          )
+          ),
         ],
       ),
     );

@@ -17,6 +17,7 @@ import 'package:stok_anandam/features/tkdn/tkdn_page.dart';
 import 'package:stok_anandam/features/servis/pages/servis_page.dart';
 import 'package:stok_anandam/features/servis/pages/servis_detail_page.dart';
 import 'package:stok_anandam/features/servis/pages/servis_scanner_page.dart';
+import 'package:stok_anandam/features/servis/pages/klaim_distributor_detail_page.dart';
 import 'package:stok_anandam/features/memo/pages/memo_page.dart';
 import 'package:stok_anandam/features/memo/pages/create_memo_page.dart';
 import 'package:stok_anandam/features/memo/pages/memo_detail_page.dart';
@@ -104,6 +105,8 @@ class AppRoutes {
   static const String servisCreate = '/servis/create';
   static const String servisDetail = '/servis/detail/:id';
   static const String servisScanner = '/servis/scanner';
+  static const String klaimDistributorDetail =
+      '/servis/klaim/distributor/:norm';
   static const String laporan = '/laporan';
   static const String laporanOmset = '/laporan-omset-marketing';
   static const String reminderCanvasing = '/reminder-canvasing';
@@ -293,7 +296,8 @@ final GoRouter appRouter = GoRouter(
     if (location == AppRoutes.servis ||
         location == AppRoutes.servisCreate ||
         location == AppRoutes.servisScanner ||
-        location.startsWith('/servis/detail/')) {
+        location.startsWith('/servis/detail/') ||
+        location.startsWith('/servis/klaim/distributor/')) {
       return can(AppPermission.servis) ? null : AppRoutes.accessDenied;
     }
 
@@ -626,6 +630,23 @@ final GoRouter appRouter = GoRouter(
           _buildPage(state, AppRoutes.servisScanner, const ServisScannerPage()),
     ),
     GoRoute(
+      path: AppRoutes.klaimDistributorDetail,
+      name: AppRoutes.klaimDistributorDetail,
+      pageBuilder: (context, state) {
+        final norm = state.pathParameters['norm'] ?? '';
+        final query = state.uri.queryParameters;
+        return _buildPage(
+          state,
+          AppRoutes.servis,
+          KlaimDistributorDetailPage(
+            norm: norm,
+            nama: query['nama'] ?? '',
+            mode: query['mode'] ?? 'SEMUA',
+          ),
+        );
+      },
+    ),
+    GoRoute(
       path: AppRoutes.biometricLogin,
       name: AppRoutes.biometricLogin,
       pageBuilder: (context, state) => _buildPage(
@@ -666,17 +687,17 @@ CustomTransitionPage<void> _buildPage(
     key: state.pageKey,
     name: name,
     child: child,
+    // Shorter, slide-only transition. The previous fade + slide was
+    // more expensive to composite on low-end GPUs.
+    transitionDuration: const Duration(milliseconds: 160),
+    reverseTransitionDuration: const Duration(milliseconds: 120),
     transitionsBuilder: (context, animation, secondaryAnimation, child) {
-      const curve = Curves.easeInOutCubic;
+      const curve = Curves.easeOutCubic;
       final curvedAnimation = CurvedAnimation(parent: animation, curve: curve);
-      final opacity = Tween<double>(begin: 0, end: 1).animate(curvedAnimation);
       final offset =
-          Tween<Offset>(begin: const Offset(0.03, 0), end: Offset.zero)
+          Tween<Offset>(begin: const Offset(0.02, 0), end: Offset.zero)
               .animate(curvedAnimation);
-      return FadeTransition(
-        opacity: opacity,
-        child: SlideTransition(position: offset, child: child),
-      );
+      return SlideTransition(position: offset, child: child);
     },
   );
 }

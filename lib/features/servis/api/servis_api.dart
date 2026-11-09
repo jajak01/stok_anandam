@@ -241,6 +241,88 @@ class ServisApi {
     return response.data;
   }
 
+  Future<List<Map<String, dynamic>>> suggestServisBarang(String query) =>
+      _suggest('/api/v1/servis/barang/suggest', {'q': query});
+
+  Future<List<Map<String, dynamic>>> suggestSupplier(String query, String namaBarang) =>
+      _suggest('/api/v1/servis/supplier/suggest', {'q': query, 'namaBarang': namaBarang});
+
+  Future<List<Map<String, dynamic>>> suggestDistributor(String query) =>
+      _suggest('/api/v1/servis/distributor/suggest', {'q': query});
+
+  Future<List<Map<String, dynamic>>> _suggest(String path, Map<String, dynamic> query) async {
+    final response = await _dio.get(path, queryParameters: {...query, 'limit': 20});
+    final body = response.data;
+    final data = body is Map ? body['data'] : body;
+    if (data is! List) return const [];
+    return data.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+  }
+
+  Future<Map<String, dynamic>> getTransaksiServisByPosisi({String? posisi, String? search, int page = 0, int size = 20}) async {
+    final response = await _dio.get('/api/v1/transaksi-servis/posisi', queryParameters: {
+      if (posisi != null) 'posisi': posisi,
+      if (search != null && search.isNotEmpty) 'search': search,
+      'page': page, 'size': size,
+    });
+    return Map<String, dynamic>.from(response.data as Map);
+  }
+
+  Future<Map<String, dynamic>> updatePosisiServis(String id, String posisi, String alasan) async {
+    final response = await _dio.put('/api/v1/transaksi-servis/$id/posisi', data: {'posisi': posisi, 'alasan': alasan});
+    return Map<String, dynamic>.from(response.data as Map);
+  }
+
+  Future<Map<String, int>> getPosisiSummary() async {
+    final response = await _dio.get('/api/v1/transaksi-servis/posisi/summary');
+    final body = response.data;
+    final data = body is Map && body['data'] is Map ? body['data'] as Map : body;
+    if (data is! Map) return const {};
+    return data.map((key, value) => MapEntry(
+          key.toString(),
+          value is num ? value.toInt() : int.tryParse(value?.toString() ?? '') ?? 0,
+        ));
+  }
+
+  Future<List<Map<String, dynamic>>> getRekapKlaim({String mode = 'AKTIF', String? search}) async {
+    final response = await _dio.get('/api/v1/transaksi-servis/klaim/rekap', queryParameters: {
+      'mode': mode, if (search != null && search.isNotEmpty) 'search': search,
+    });
+    final body = response.data;
+    final data = body is Map && body['data'] is List ? body['data'] : body;
+    if (data is! List) return const [];
+    return data.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+  }
+
+  Future<Map<String, dynamic>> getDetailRekapKlaim(
+    String namaDistributorNorm, {
+    String? search,
+    String mode = 'SEMUA',
+    int page = 0,
+    int size = 20,
+  }) async {
+    final response = await _dio.get(
+      '/api/v1/transaksi-servis/klaim/rekap/${Uri.encodeComponent(namaDistributorNorm)}',
+      queryParameters: {
+        if (search != null && search.isNotEmpty) 'search': search,
+        'mode': mode,
+        'page': page,
+        'size': size,
+      },
+    );
+    final body = response.data;
+    final data = body is Map && body['data'] is Map ? body['data'] : body;
+    return Map<String, dynamic>.from(data as Map);
+  }
+
+  Future<List<Map<String, dynamic>>> getPosisiLog(String transaksiId) async {
+    final response = await _dio.get('/api/v1/transaksi-servis/$transaksiId/posisi-log');
+    if (response.data is! List) return const [];
+    return (response.data as List)
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+  }
+
   // --- Klaim Distributor ---
   Future<Map<String, dynamic>> createKlaimDistributor(
       String transaksiId, Map<String, dynamic> data) async {

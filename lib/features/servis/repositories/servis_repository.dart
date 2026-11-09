@@ -10,6 +10,7 @@ import '../models/pageable_response.dart';
 import '../models/pelanggan_servis.dart';
 import '../models/transaksi_servis.dart';
 import '../models/klaim_distributor.dart';
+import '../models/klaim_rekap.dart';
 import '../models/servis_audit_log.dart';
 import '../api/servis_api.dart';
 
@@ -111,6 +112,62 @@ class ServisRepository {
   Future<TransaksiServis> getTransaksiById(String id) async {
     final response = await _api.getTransaksiById(id);
     return TransaksiServis.fromJson(Map<String, dynamic>.from(response));
+  }
+
+  Future<List<Map<String, dynamic>>> getPosisiLog(String transaksiId) {
+    return _api.getPosisiLog(transaksiId);
+  }
+
+  Future<PageableResponse<TransaksiServis>> getTransaksiServisByPosisi({
+    String? posisi,
+    String? search,
+    int page = 0,
+    int size = 20,
+  }) async {
+    final response = await _api.getTransaksiServisByPosisi(
+      posisi: posisi,
+      search: search,
+      page: page,
+      size: size,
+    );
+    return PageableResponse.fromJson(response, TransaksiServis.fromJson);
+  }
+
+  Future<Map<String, int>> getPosisiSummary() {
+    return _api.getPosisiSummary();
+  }
+
+  Future<TransaksiServis> updatePosisiServis(
+      String id, String posisi, String alasan) async {
+    final response = await _api.updatePosisiServis(id, posisi, alasan);
+    return TransaksiServis.fromJson(response);
+  }
+
+  Future<List<KlaimRekap>> getRekapKlaim({
+    String mode = 'AKTIF',
+    String? search,
+  }) async {
+    final rows = await _api.getRekapKlaim(mode: mode, search: search);
+    return rows
+        .map((row) => KlaimRekap.fromJson(row))
+        .where((row) => row.namaDistributorNorm.isNotEmpty)
+        .toList();
+  }
+
+  Future<PageableResponse<TransaksiServis>> getDetailRekapKlaim(
+      String namaDistributorNorm,
+      {String? search,
+      String mode = 'SEMUA',
+      int page = 0,
+      int size = 20}) async {
+    final response = await _api.getDetailRekapKlaim(
+      namaDistributorNorm,
+      search: search,
+      mode: mode,
+      page: page,
+      size: size,
+    );
+    return PageableResponse.fromJson(response, TransaksiServis.fromJson);
   }
 
   /// Download PDF Nota Pengantar Klaim dalam bentuk bytes.

@@ -30,6 +30,7 @@ class AssemblyItem {
   List<Stock> availableOptions;
   bool isLoading;
   final Map<String, double> _modalMap = {};
+  final Map<String, double> _hargaButtomMap = {};
   String? _searchText;
   String get searchText => _searchText ?? '';
   set searchText(String value) => _searchText = value;
@@ -52,13 +53,23 @@ class AssemblyItem {
       0.0;
   double get total => (price - discount) * quantity;
 
-  double get hpp =>
-      double.tryParse(
-          (selectedStock as dynamic)?.hargaHpp?.toString() ?? '0') ??
-      0.0;
+  double get hpp {
+    final val = double.tryParse(
+            (selectedStock as dynamic)?.hargaHpp?.toString() ?? '0') ??
+        0.0;
+    if (val > 0) return val;
+    return modal;
+  }
   double get modal {
     final id = selectedStock?.id?.toString() ?? '';
     return _modalMap[id] ?? 0.0;
+  }
+
+  /// Harga Bottom dari API (Modal Final + persen). Dipakai sebagai harga
+  /// acuan yang tampil di sebelah stok; margin tetap memakai [modal].
+  double get hargaButtom {
+    final id = selectedStock?.id?.toString() ?? '';
+    return _hargaButtomMap[id] ?? 0.0;
   }
 }
 
@@ -67,6 +78,13 @@ class AssemblyPage extends StatefulWidget {
 
   @override
   State<AssemblyPage> createState() => _AssemblyPageState();
+}
+
+/// Helper model for parsed rakitan lines
+class _ParsedRakitanLine {
+  final String itemName;
+  final int quantity;
+  _ParsedRakitanLine({required this.itemName, required this.quantity});
 }
 
 /// Global state for Assembly to persist items across navigation
@@ -109,6 +127,7 @@ class _AssemblyState {
 
 class _AssemblyPageState extends State<AssemblyPage> with MigrationSyncMixin, PresenceActionMixin {
   bool _loadingAll = false;
+  bool _cekRakitanLoading = false;
 
   @override
   void initState() {
@@ -207,6 +226,8 @@ class _AssemblyPageState extends State<AssemblyPage> with MigrationSyncMixin, Pr
           if (id.isNotEmpty) {
             item._modalMap[id] =
                 double.tryParse(map['modal']?.toString() ?? '0') ?? 0.0;
+            item._hargaButtomMap[id] =
+                double.tryParse(map['hargaButtom']?.toString() ?? '0') ?? 0.0;
           }
           return stock;
         }).where((s) {
@@ -294,20 +315,262 @@ class _AssemblyPageState extends State<AssemblyPage> with MigrationSyncMixin, Pr
     });
   }
 
+  // ── Cek Rakitan: parse pasted data, lookup stock, auto-fill ──
+
+  void _showCekRakitanDialog() {
+    final controller = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (ctx) {
+        return AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.find_in_page_rounded, size: 22),
+              SizedBox(width: 8),
+              Text('Cek Rakitan', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+            ],
+          ),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  'Paste data rakitan dari format "Salin Data Rakitan" di bawah ini:',
+                  style: TextStyle(fontSize: 12, color: Colors.grey),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: controller,
+                  maxLines: 8,
+                  decoration: const InputDecoration(
+                    border: OutlineInputBorder(),
+                    hintText:
+                        '- |x1| I3 12100 BOX *@3.200.000*\n- |x1| ASUS H510M-K R2.0 PRIME *@1.300.000*\n\nTOTAL : 169.500.000',
+                    hintStyle: TextStyle(fontSize: 11),
+                    contentPadding: EdgeInsets.all(12),
+                  ),
+                  style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Batal'),
+            ),
+            FilledButton.icon(
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                _processCekRakitan(controller.text);
+              },
+              icon: const Icon(Icons.search_rounded, size: 16),
+              label: const Text('Cek'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  /// Parse pasted rakitan text and auto-fill matching stocks into categories.
+  ///
+  /// Format per line: `- |x{qty}| {ITEM_NAME} *@{price}*`
+  /// Ignores blank lines and the TOTAL line.
+  void _processCekRakitan(String raw) async {
+    final lines = raw.split('\n').where((l) => l.trim().isNotEmpty).toList();
+
+    // Regex to match: - |x1| ITEM NAME HERE *@1.300.000*
+    final lineRegex = RegExp(
+      r'^\s*-\s*\|x(\d+)\|\s+(.+?)\s+\*@([\d.]+)\*\s*$',
+    );
+
+    final List<_ParsedRakitanLine> parsed = [];
+
+    for (final line in lines) {
+      // Skip TOTAL line
+      if (line.trim().toUpperCase().startsWith('TOTAL')) continue;
+
+      final match = lineRegex.firstMatch(line.trim());
+      if (match != null) {
+        final qty = int.tryParse(match.group(1) ?? '1') ?? 1;
+        final itemName = match.group(2)?.trim() ?? '';
+        parsed.add(_ParsedRakitanLine(itemName: itemName, quantity: qty));
+      }
+    }
+
+    if (parsed.isEmpty) {
+      if (mounted) {
+        AppFeedback.showError(context, 'Tidak ada data rakitan yang valid untuk di-decode.');
+      }
+      return;
+    }
+
+    // Ensure all categories are loaded before matching
+    setState(() => _cekRakitanLoading = true);
+    if (!_AssemblyState.initialized) {
+      await _loadAllCategories();
+      _AssemblyState.initialized = true;
+    }
+
+    // Reset all selections first
+    _clearItems();
+    // Wait for categories to reload
+    await _loadAllCategories();
+
+    int matchedCount = 0;
+    int notFoundCount = 0;
+    final List<String> notFoundItems = [];
+
+    for (final p in parsed) {
+      final searchName = p.itemName.toUpperCase();
+      bool found = false;
+
+      // Search across ALL assembly categories for a matching stock
+      for (final assemblyItem in _AssemblyState.items) {
+        if (assemblyItem.selectedStock != null) continue; // already filled
+
+        for (final stock in assemblyItem.availableOptions) {
+          final stockName =
+              (stock.itemName ?? stock.itemCode ?? '').toString().toUpperCase();
+          if (stockName == searchName) {
+            assemblyItem.selectedStock = stock;
+            assemblyItem.quantity = p.quantity;
+            found = true;
+            matchedCount++;
+            break;
+          }
+        }
+        if (found) break;
+      }
+
+      // If not found in predefined categories, search ALL categories and add as 'Lain-lain'
+      if (!found) {
+        for (final assemblyItem in _AssemblyState.items) {
+          for (final stock in assemblyItem.availableOptions) {
+            final stockName =
+                (stock.itemName ?? stock.itemCode ?? '').toString().toUpperCase();
+            // Try partial/contains match as fallback
+            if (stockName.contains(searchName) || searchName.contains(stockName)) {
+              if (assemblyItem.selectedStock == null) {
+                assemblyItem.selectedStock = stock;
+                assemblyItem.quantity = p.quantity;
+                found = true;
+                matchedCount++;
+                break;
+              }
+            }
+          }
+          if (found) break;
+        }
+      }
+
+      if (!found) {
+        notFoundCount++;
+        notFoundItems.add(p.itemName);
+      }
+    }
+
+    setState(() => _cekRakitanLoading = false);
+
+    if (mounted) {
+      // Show result summary
+      final theme = Theme.of(context);
+      showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Row(
+            children: [
+              Icon(
+                notFoundCount == 0
+                    ? Icons.check_circle_rounded
+                    : Icons.info_outline_rounded,
+                color: notFoundCount == 0 ? const Color(0xFF10B981) : Colors.orange,
+                size: 22,
+              ),
+              const SizedBox(width: 8),
+              const Text('Hasil Cek Rakitan',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '✅ Ditemukan: $matchedCount item',
+                style: const TextStyle(
+                    fontSize: 13, color: Color(0xFF10B981), fontWeight: FontWeight.w600),
+              ),
+              if (notFoundCount > 0) ...[
+                const SizedBox(height: 6),
+                Text(
+                  '❌ Tidak ditemukan: $notFoundCount item',
+                  style: TextStyle(
+                      fontSize: 13,
+                      color: theme.colorScheme.error,
+                      fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 8),
+                const Text('Item tidak ditemukan (stok 0 / tidak tersedia):',
+                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 4),
+                ...notFoundItems.map(
+                  (name) => Padding(
+                    padding: const EdgeInsets.only(left: 8, bottom: 2),
+                    child: Text(
+                      '• $name',
+                      style: TextStyle(
+                          fontSize: 11, color: theme.colorScheme.error),
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              Text(
+                'Data telah di-autofill ke masing-masing kategori.\nSilakan cek ringkasan biaya di bawah.',
+                style: TextStyle(
+                    fontSize: 11, color: theme.colorScheme.onSurfaceVariant),
+              ),
+            ],
+          ),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
+    }
+  }
+
   double get _grandTotal =>
       _AssemblyState.items.fold(0.0, (sum, item) => sum + item.total);
-
-  double get _baseGrandTotal => _AssemblyState.items
-      .fold(0.0, (sum, item) => sum + (item.price * item.quantity));
 
   double get _totalModal => _AssemblyState.items
       .fold(0.0, (sum, item) => sum + (item.modal * item.quantity));
 
-  double get _totalLaba => _grandTotal - _totalModal;
+  double get _totalBottom => _AssemblyState.items
+      .fold(0.0, (sum, item) => sum + (item.hargaButtom * item.quantity));
 
-  /// Persentase Margin = Margin / Total Modal * 100
+  /// Untuk ADMIN, MANAGER, SPV: dasar biaya adalah Modal Final.
+  /// Untuk selain itu: dasar biaya adalah Harga Bottom.
+  double get _effectiveCost => _canSeeCost ? _totalModal : _totalBottom;
+
+  double get _totalLaba => _grandTotal - _effectiveCost;
+
+  /// Persentase Margin = Margin / Dasar Biaya * 100
   double get _marginPct =>
-      _totalModal <= 0 ? 0.0 : (_totalLaba / _totalModal) * 100;
+      _effectiveCost <= 0 ? 0.0 : (_totalLaba / _effectiveCost) * 100;
+
+  /// HPP & Modal Final hanya untuk SPV, ADMIN, dan MANAGER.
+  bool get _canSeeCost {
+    final role = getIt<CurrentUserStore>().userRole?.toUpperCase() ?? '';
+    return role == 'ADMIN' || role == 'MANAGER' || role.contains('SPV');
+  }
 
   String _formatCurrency(double value) {
     final bool isNegative = value < 0;
@@ -412,6 +675,29 @@ class _AssemblyPageState extends State<AssemblyPage> with MigrationSyncMixin, Pr
                           ),
                         ],
                       ),
+                      if (_canSeeCost) ...[
+                        const SizedBox(height: 8),
+                        FilledButton.icon(
+                          onPressed: _cekRakitanLoading ? null : _showCekRakitanDialog,
+                          icon: _cekRakitanLoading
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                      strokeWidth: 2, color: Colors.white),
+                                )
+                              : const Icon(Icons.find_in_page_rounded, size: 18),
+                          label: Text(
+                            _cekRakitanLoading ? 'Memproses...' : 'Cek Rakitan',
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: Colors.teal,
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12)),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -430,9 +716,12 @@ class _AssemblyPageState extends State<AssemblyPage> with MigrationSyncMixin, Pr
     final theme = Theme.of(context);
 
     // --- LOGIKA KONDISI KRITIS ---
-    // Tentukan apakah kondisi harga di bawah/sama dengan modal terpenuhi
+    // ADMIN, MANAGER, SPV: peringatan jika harga di bawah/sama dengan modal final.
+    // Role lainnya: peringatan jika harga di bawah/sama dengan harga bottom.
+    final double itemCost = _canSeeCost ? item.modal : item.hargaButtom;
     final bool isCriticalMargin = item.selectedStock != null &&
-        item.total <= (item.modal * item.quantity);
+        itemCost > 0 &&
+        item.total <= (itemCost * item.quantity);
     // -----------------------------
 
     return Container(
@@ -541,8 +830,9 @@ class _AssemblyPageState extends State<AssemblyPage> with MigrationSyncMixin, Pr
                       if (isCriticalMargin) ...[
                         // --- PERUBAHAN 5: ICON LEBIH BESAR & MENCOLOK ---
                         Tooltip(
-                          message:
-                              'PERINGATAN: Harga jual di bawah atau sama dengan modal!',
+                          message: _canSeeCost
+                              ? 'PERINGATAN: Harga jual di bawah atau sama dengan modal!'
+                              : 'PERINGATAN: Harga jual di bawah atau sama dengan harga bottom!',
                           triggerMode: TooltipTriggerMode.tap,
                           showDuration: const Duration(seconds: 4),
                           child: Icon(
@@ -600,7 +890,9 @@ class _AssemblyPageState extends State<AssemblyPage> with MigrationSyncMixin, Pr
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'Stok: ${item.selectedStock?.finalStok ?? 0} | ${_formatCurrency(item.modal)}',
+                              _canSeeCost
+                                  ? 'Stok: ${item.selectedStock?.finalStok ?? 0} | Hpp: ${item.hpp > 0 ? _formatCurrency(item.hpp) : '—'} | Bottom: ${item.hargaButtom > 0 ? _formatCurrency(item.hargaButtom) : '—'}'
+                                  : 'Stok: ${item.selectedStock?.finalStok ?? 0} | Bottom: ${item.hargaButtom > 0 ? _formatCurrency(item.hargaButtom) : '—'}',
                               style: theme.textTheme.bodySmall?.copyWith(
                                 color: theme.colorScheme.onSurfaceVariant,
                               ),
@@ -779,7 +1071,7 @@ class _AssemblyPageState extends State<AssemblyPage> with MigrationSyncMixin, Pr
                   size: 16, color: theme.colorScheme.primary),
               const SizedBox(width: 6),
               Text(
-                'Ringkasan Biaya & Margin',
+                _canSeeCost ? 'Ringkasan Biaya & Margin' : 'Ringkasan Jual & Margin',
                 style: theme.textTheme.labelLarge?.copyWith(
                   fontWeight: FontWeight.bold,
                 ),
@@ -791,6 +1083,12 @@ class _AssemblyPageState extends State<AssemblyPage> with MigrationSyncMixin, Pr
           // Ultra Compact Metrics (2 rows x 2 columns on mobile, 1 row on desktop)
           LayoutBuilder(builder: (context, constraints) {
             final isMobile = constraints.maxWidth < 600;
+            final costMobileTitle = _canSeeCost ? 'Modal' : 'Bottom';
+            final costDesktopTitle =
+                _canSeeCost ? 'Total Modal' : 'Total Bottom';
+            final marginPctTitle =
+                _canSeeCost ? 'Margin (% Modal)' : 'Margin (% Bottom)';
+
             if (isMobile) {
               return Column(
                 children: [
@@ -798,8 +1096,8 @@ class _AssemblyPageState extends State<AssemblyPage> with MigrationSyncMixin, Pr
                     children: [
                       Expanded(
                         child: _buildMetricTile(
-                          title: 'Modal',
-                          value: _formatCurrency(_totalModal),
+                          title: costMobileTitle,
+                          value: _formatCurrency(_effectiveCost),
                           icon: Icons.account_balance_wallet_outlined,
                           color: Colors.blueGrey.shade700,
                         ),
@@ -820,7 +1118,7 @@ class _AssemblyPageState extends State<AssemblyPage> with MigrationSyncMixin, Pr
                     children: [
                       Expanded(
                         child: _buildMetricTile(
-                          title: 'Laba',
+                          title: _canSeeCost ? 'Laba' : 'Margin',
                           value: _formatCurrency(_totalLaba),
                           icon: isProfit
                               ? Icons.trending_up_rounded
@@ -849,8 +1147,8 @@ class _AssemblyPageState extends State<AssemblyPage> with MigrationSyncMixin, Pr
                 children: [
                   Expanded(
                     child: _buildMetricTile(
-                      title: 'Total Modal',
-                      value: _formatCurrency(_totalModal),
+                      title: costDesktopTitle,
+                      value: _formatCurrency(_effectiveCost),
                       icon: Icons.account_balance_wallet_outlined,
                       color: Colors.blueGrey.shade700,
                     ),
@@ -879,7 +1177,7 @@ class _AssemblyPageState extends State<AssemblyPage> with MigrationSyncMixin, Pr
                   const SizedBox(width: 8),
                   Expanded(
                     child: _buildMetricTile(
-                      title: 'Margin (% Modal)',
+                      title: marginPctTitle,
                       value:
                           '${_totalLaba >= 0 ? '+' : ''}${_marginPct.toStringAsFixed(1)}%',
                       icon: Icons.percent_rounded,

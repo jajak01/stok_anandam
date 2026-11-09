@@ -1,5 +1,6 @@
 import 'package:get_it/get_it.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:my_api_client/my_api_client.dart';
 import 'data/repositories/map_repository.dart';
 
@@ -44,10 +45,13 @@ Future<void> setupLocator() async {
   // 1. Injeksi Dio (Base Network Client)
   // baseUrl dari .env (BASE_URL) atau --dart-define=BASE_URL=... atau default localhost.
   // Lihat .env.example untuk opsi: localhost, 10.0.2.2:9099 (emulator Android), atau server.
+  // P1: connect timeout 10 dtk + receive timeout 20 dtk (search harus gagal
+  // cepat, bukan menggantung 60 dtk). Retry konservatif: GET maksimal 1x.
+  // Endpoint export memberi override receiveTimeout sendiri (5 menit).
   final dio = Dio(BaseOptions(
     baseUrl: apiBaseUrl,
-    connectTimeout: const Duration(seconds: 60),
-    receiveTimeout: const Duration(seconds: 60),
+    connectTimeout: const Duration(seconds: 10),
+    receiveTimeout: const Duration(seconds: 20),
     headers: <String, dynamic>{
       'Accept': 'application/json',
       'Content-Type': 'application/json',
@@ -77,7 +81,11 @@ Future<void> setupLocator() async {
   getIt.registerSingleton<InMemoryCacheInterceptor>(cacheInterceptor);
   dio.interceptors.add(cacheInterceptor);
 
-  dio.interceptors.add(LogInterceptor(responseBody: true));
+  // P1: log body hanya di debug build — di release, LogInterceptor membuang
+  // CPU & ukuran log untuk setiap response.
+  if (kDebugMode) {
+    dio.interceptors.add(LogInterceptor(responseBody: true));
+  }
 
   getIt.registerSingleton<Dio>(dio);
   getIt.registerLazySingleton<ApiNewEndpoints>(
