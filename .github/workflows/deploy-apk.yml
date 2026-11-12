@@ -9,6 +9,11 @@ on:
 
 env:
   FLUTTER_VERSION: '3.x'
+  # Windows SENGAJA dipin ke versi lama: Flutter 3.47+ memakai Impeller sebagai
+  # renderer default di Windows, yang membuat aplikasi blank di PC lama.
+  # 3.44.9 adalah versi stable terakhir sebelum Impeller jadi default.
+  # JANGAN naikkan tanpa mengetes hasil build di PC lama.
+  FLUTTER_VERSION_WINDOWS: '3.41.9'
 
 jobs:
   # ─── Step 1: Extract version (lightweight, fast) ───
@@ -147,7 +152,7 @@ jobs:
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
+          flutter-version: ${{ env.FLUTTER_VERSION_WINDOWS }}
           channel: 'stable'
 
       - name: Install Dependencies

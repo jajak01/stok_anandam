@@ -37,6 +37,9 @@ migrate_working_dir/
 /build/
 /docs/
 
+# FVM (Flutter Version Management) — versi SDK dipin di .fvmrc
+/.fvm/
+
 # Symbolication related
 app.*.symbols
 

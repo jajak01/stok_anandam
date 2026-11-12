@@ -9,12 +9,31 @@ project(runner LANGUAGES CXX)
 add_executable(${BINARY_NAME} WIN32
   "flutter_window.cpp"
   "main.cpp"
+  "startup_log.cpp"
   "utils.cpp"
   "win32_window.cpp"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
   "Runner.rc"
   "runner.exe.manifest"
 )
+
+# === Kompatibilitas PC lama (Windows) ===
+# Flutter 3.47+ mengaktifkan Impeller secara default di Windows. Pada PC/GPU
+# lama Impeller gagal membuat surface sehingga aplikasi tampil blank saat start.
+# API untuk mematikannya (ImpellerSwitch) belum ada di SDK Flutter lama, jadi
+# deteksi dulu apakah SDK yang dipakai mendukungnya.
+if(EXISTS "${CMAKE_SOURCE_DIR}/flutter/ephemeral/generated_config.cmake")
+  include("${CMAKE_SOURCE_DIR}/flutter/ephemeral/generated_config.cmake")
+endif()
+
+set(FLUTTER_DART_PROJECT_HEADER
+  "${FLUTTER_ROOT}/bin/cache/artifacts/engine/windows-x64/cpp_client_wrapper/include/flutter/dart_project.h")
+if(EXISTS "${FLUTTER_DART_PROJECT_HEADER}")
+  file(READ "${FLUTTER_DART_PROJECT_HEADER}" FLUTTER_DART_PROJECT_HEADER_CONTENTS)
+  if(FLUTTER_DART_PROJECT_HEADER_CONTENTS MATCHES "set_impeller_switch")
+    target_compile_definitions(${BINARY_NAME} PRIVATE FLUTTER_HAS_IMPELLER_SWITCH)
+  endif()
+endif()
 
 # Apply the standard set of build settings. This can be removed for applications
 # that need different build settings.

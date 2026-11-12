@@ -6,6 +6,7 @@ import 'data/repositories/map_repository.dart';
 
 import 'core/auth/current_user_store.dart';
 import 'core/auth/auth_service.dart';
+import 'core/diagnostics/startup_log.dart';
 import 'core/env/app_env.dart';
 import 'data/api_new_endpoints.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -31,11 +32,15 @@ final getIt = GetIt.instance;
 
 Future<void> setupLocator() async {
   // 0. Penyimpanan token untuk Bearer auth
+  StartupLog.log('setupLocator: SharedPreferences.getInstance()...');
   final prefs = await SharedPreferences.getInstance();
+  StartupLog.log('setupLocator: SharedPreferences OK');
   getIt.registerLazySingleton<SharedPreferences>(() => prefs);
 
+  StartupLog.log('setupLocator: TokenStorage.init()...');
   final tokenStorage = TokenStorage();
   await tokenStorage.init();
+  StartupLog.log('setupLocator: TokenStorage OK');
   getIt.registerLazySingleton<TokenStorage>(() => tokenStorage);
   getIt.registerLazySingleton<CurrentUserStore>(() => CurrentUserStore());
   getIt.registerLazySingleton<AuthService>(() => AuthService());
