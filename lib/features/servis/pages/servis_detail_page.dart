@@ -310,6 +310,7 @@ class _ServisDetailPageState extends State<ServisDetailPage>
         'statusBayar',
         'estimasiBiaya',
         'modelSeriBaru',
+        'noNotaSupplier',
         'tglJatuhTempo',
         'tglAmbil',
         'metodePembayaran',
@@ -324,6 +325,74 @@ class _ServisDetailPageState extends State<ServisDetailPage>
       }
       await _updateStatusPayload(payload);
     }
+  }
+
+  /// Nota KLAIM yang sudah melewati tahap pengiriman tetapi belum mencatat
+  /// No. Nota Supplier (data lama) perlu diingatkan untuk melengkapinya.
+  bool _needsNoNotaSupplierReminder(TransaksiServis t) {
+    final status = (t.statusTerkini ?? '').toUpperCase();
+    if (!status.startsWith('KLAIM')) return false;
+    if (status == 'KLAIM_MENUNGGU_PENGIRIMAN' || status == 'KLAIM_DIKIRIM') {
+      return false;
+    }
+    final nota = t.noNotaSupplier?.trim() ?? '';
+    return nota.isEmpty;
+  }
+
+  void _bukaDialogLengkapiNoNotaSupplier() {
+    final t = _transaksi;
+    if (t == null) return;
+    showDialog<bool>(
+      context: context,
+      builder: (_) => ServisEditDialog(transaksi: t),
+    ).then((ok) {
+      if (ok == true) _loadData();
+    });
+  }
+
+  Widget _buildNoNotaSupplierReminderBanner(
+      TransaksiServis t, ThemeData theme) {
+    return Card(
+      color: Colors.orange.shade50,
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: Colors.orange.shade200),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(Icons.receipt_long_rounded,
+                color: Colors.orange.shade700, size: 22),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('No. Nota Supplier belum diisi',
+                      style: theme.textTheme.titleSmall
+                          ?.copyWith(fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Barang sudah dikirim klaim ke distributor. '
+                    'Nomor nota servis barang tersebut wajib dicatat.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            FilledButton.tonal(
+              onPressed: _bukaDialogLengkapiNoNotaSupplier,
+              child: const Text('Isi Sekarang'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _openKlaimDialog() async {
@@ -643,6 +712,10 @@ class _ServisDetailPageState extends State<ServisDetailPage>
                     auditLogs: _auditLogs,
                     onStatusTap: (status) => _openUpdateStatusDialog(status),
                   ),
+            if (_needsNoNotaSupplierReminder(t)) ...[
+              _buildNoNotaSupplierReminderBanner(t, theme),
+              const SizedBox(height: 16),
+            ],
             const SizedBox(height: 20),
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -760,6 +833,10 @@ class _ServisDetailPageState extends State<ServisDetailPage>
                   auditLogs: _auditLogs,
                   onStatusTap: (status) => _openUpdateStatusDialog(status),
                 ),
+          if (_needsNoNotaSupplierReminder(t)) ...[
+            _buildNoNotaSupplierReminderBanner(t, theme),
+            const SizedBox(height: 12),
+          ],
           const SizedBox(height: 12),
           _buildActionPanel(t, theme),
           const SizedBox(height: 12),
@@ -1101,11 +1178,16 @@ class _ServisDetailPageState extends State<ServisDetailPage>
           child: Column(
             children: [
               // ═══ Klaim Status Timeline ═════════════════════════════
+
               _KlaimTimelineCard(
                 transaksi: t,
                 onStatusTap: (status) => _openUpdateStatusDialog(status),
               ),
               const SizedBox(height: 16),
+              if (_needsNoNotaSupplierReminder(t)) ...[
+                _buildNoNotaSupplierReminderBanner(t, theme),
+                const SizedBox(height: 16),
+              ],
 
               if (klaim != null)
                 _DetailCard(

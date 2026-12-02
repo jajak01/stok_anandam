@@ -31,6 +31,7 @@ class _UpdateStatusDialogState extends State<UpdateStatusDialog> {
   final _ketTindakanCtrl = TextEditingController();
   final _kondisiServisCtrl = TextEditingController();
   final _modelSeriBaruCtrl = TextEditingController();
+  final _noNotaSupplierCtrl = TextEditingController();
   final DateTime _tglDitangani = DateTime.now();
   late DateTime _tglJatuhTempo;
   String _statusBayar = 'BELUM_LUNAS';
@@ -49,6 +50,11 @@ class _UpdateStatusDialogState extends State<UpdateStatusDialog> {
 
   bool get _needsPengambil => widget.targetStatus == 'SUDAH_DIAMBIL';
 
+  /// Barang sudah dikirim klaim ke distributor -> teknisi wajib mengisi
+  /// No. Nota Supplier (nomor nota servis barang tersebut di distributor).
+  bool get _needsNoNotaSupplier =>
+      widget.targetStatus == 'KLAIM_SUDAH_DIKIRIM';
+
   @override
   void initState() {
     super.initState();
@@ -63,6 +69,7 @@ class _UpdateStatusDialogState extends State<UpdateStatusDialog> {
       _modalSparepartCtrl.text = _formatNumberForInput(t.modalSparepart);
       _estimasiBiayaCtrl.text = _formatNumberForInput(t.estimasiBiaya);
       _pengambilNamaCtrl.text = t.pengambilNama ?? '';
+      _noNotaSupplierCtrl.text = t.noNotaSupplier ?? '';
       _statusBayar =
           t.statusBayar?.isNotEmpty == true ? t.statusBayar! : 'BELUM_LUNAS';
       // Try to restore tglJatuhTempo from existing data
@@ -106,6 +113,7 @@ class _UpdateStatusDialogState extends State<UpdateStatusDialog> {
     _ketTindakanCtrl.dispose();
     _kondisiServisCtrl.dispose();
     _modelSeriBaruCtrl.dispose();
+    _noNotaSupplierCtrl.dispose();
     super.dispose();
   }
 
@@ -175,6 +183,8 @@ class _UpdateStatusDialogState extends State<UpdateStatusDialog> {
       if (widget.targetStatus == 'KLAIM_SUDAH_DIAMBIL' &&
           _modelSeriBaruCtrl.text.isNotEmpty)
         'modelSeriBaru': _modelSeriBaruCtrl.text.trim(),
+      if (_needsNoNotaSupplier)
+        'noNotaSupplier': _noNotaSupplierCtrl.text.trim(),
     };
 
     debugPrint('===== UpdateStatusDialog SUBMIT =====');
@@ -269,6 +279,37 @@ class _UpdateStatusDialogState extends State<UpdateStatusDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              // No. Nota Supplier wajib saat barang klaim sudah dikirim/diterima distributor
+              if (_needsNoNotaSupplier) ...[
+                TextFormField(
+                  controller: _noNotaSupplierCtrl,
+                  autofocus: true,
+                  decoration: const InputDecoration(
+                    labelText: 'No. Nota Supplier *',
+                    hintText: 'Nomor nota servis barang di distributor',
+                    border: OutlineInputBorder(),
+                    contentPadding:
+                        EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    prefixIcon: Icon(Icons.receipt_outlined),
+                  ),
+                  validator: (value) {
+                    if (value == null || value.trim().isEmpty) {
+                      return 'No. Nota Supplier wajib diisi';
+                    }
+                    return null;
+                  },
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Barang sudah dikirim klaim ke distributor. '
+                  'Wajib isi nomor nota servis barang tersebut.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+
               if (widget.targetStatus == 'KLAIM_SUDAH_DIAMBIL') ...[
                 const SizedBox(height: 12),
                 TextFormField(

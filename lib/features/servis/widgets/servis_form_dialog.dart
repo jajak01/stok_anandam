@@ -52,7 +52,6 @@ class _ServisFormDialogState extends State<ServisFormDialog>
   final _jenisBarangCtrl = TextEditingController();
   final _merekCtrl = TextEditingController();
   final _supplierPembelianCtrl = TextEditingController();
-  final _noNotaSupplierCtrl = TextEditingController();
   final _modelSeriCtrl = TextEditingController();
   final _kelengkapanCtrl = TextEditingController();
   final _kerusakanCtrl = TextEditingController();
@@ -182,7 +181,6 @@ class _ServisFormDialogState extends State<ServisFormDialog>
         "namaBarang": _jenisBarangCtrl.text.trim(),
         "supplierPembelian": _supplierPembelianCtrl.text.trim(),
         "namaDistributor": _namaDistributorCtrl.text.trim(),
-        "noNotaSupplier": _noNotaSupplierCtrl.text.trim(),
         "merek": _merekCtrl.text.trim(),
         "modelSeri": _modelSeriCtrl.text.trim(),
         "kerusakan": _kerusakanCtrl.text.trim(),
@@ -893,7 +891,6 @@ class _ServisFormDialogState extends State<ServisFormDialog>
     _jenisBarangCtrl.dispose();
     _merekCtrl.dispose();
     _supplierPembelianCtrl.dispose();
-    _noNotaSupplierCtrl.dispose();
     _modelSeriCtrl.dispose();
     _kelengkapanCtrl.dispose();
     _kerusakanCtrl.dispose();
@@ -1336,34 +1333,7 @@ class _ServisFormDialogState extends State<ServisFormDialog>
                                 color: theme.colorScheme.onSurfaceVariant),
                           ),
                           const SizedBox(height: 12),
-                          LayoutBuilder(
-                            builder: (context, constraints) {
-                              final isWide = constraints.maxWidth > 500;
-                              return Column(
-                                children: [
-                                  if (isWide)
-                                    Row(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Expanded(
-                                            child: _buildSupplierPembelianField(
-                                                theme)),
-                                        const SizedBox(width: 16),
-                                        Expanded(
-                                            child:
-                                                _buildNoNotaSupplierField(theme)),
-                                      ],
-                                    )
-                                  else ...[
-                                    _buildSupplierPembelianField(theme),
-                                    const SizedBox(height: 16),
-                                    _buildNoNotaSupplierField(theme),
-                                  ],
-                                ],
-                              );
-                            },
-                          ),
+                          _buildSupplierPembelianField(theme),
 
                           const SizedBox(height: 32),
 
@@ -1822,12 +1792,6 @@ class _ServisFormDialogState extends State<ServisFormDialog>
       },
     );
   }
-
-  Widget _buildNoNotaSupplierField(ThemeData theme) => TextFormField(
-    controller: _noNotaSupplierCtrl,
-    decoration: _modernInputDecoration(theme, 'No. Nota Supplier', Icons.receipt_outlined,
-        hint: 'Internal (opsional)'),
-  );
 
   Widget _buildMerekField(ThemeData theme) {
     return TextFormField(
