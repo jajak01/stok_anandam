@@ -10,6 +10,16 @@ class AppTheme {
   static const Color _seedLight = Color(0xFF1976D2);
   static const Color _seedDark = Color(0xFF90CAF9);
 
+  /// Font utama aplikasi. Semua teks UI memakai Inter.
+  static const String _fontFamily = 'Inter';
+
+  /// Fallback untuk glyph yang tidak tersedia di Inter (mis. emoji/simbol).
+  static const List<String> _fontFallback = <String>[
+    'Roboto',
+    'Segoe UI',
+    'Arial',
+  ];
+
   static ThemeData get light {
     final colorScheme = ColorScheme.fromSeed(
       seedColor: _seedLight,
@@ -19,7 +29,8 @@ class AppTheme {
     );
     return ThemeData(
       useMaterial3: true,
-      fontFamily: 'Inter',
+      fontFamily: _fontFamily,
+      fontFamilyFallback: _fontFallback,
       colorScheme: colorScheme,
       brightness: Brightness.light,
       scaffoldBackgroundColor: const Color(0xFFF5F5F5),
@@ -72,7 +83,8 @@ class AppTheme {
     );
     return ThemeData(
       useMaterial3: true,
-      fontFamily: 'Inter',
+      fontFamily: _fontFamily,
+      fontFamilyFallback: _fontFallback,
       colorScheme: colorScheme,
       brightness: Brightness.dark,
       scaffoldBackgroundColor: const Color(0xFF121212),
@@ -116,7 +128,7 @@ class AppTheme {
     );
   }
 
-  static const TextTheme _textTheme = TextTheme(
+  static const TextTheme _baseTextTheme = TextTheme(
     headlineSmall: TextStyle(
       fontSize: 18,
       fontWeight: FontWeight.bold,
@@ -142,5 +154,13 @@ class AppTheme {
       fontSize: 12,
       fontWeight: FontWeight.w500,
     ),
+  );
+
+  /// TextTheme final yang sudah dipaksa memakai Inter. Ini memastikan style
+  /// yang ditulis eksplisit di halaman (mis. TextStyle(fontSize: 14)) tetap
+  /// memakai Inter, bukan hanya mengandalkan merge bawaan ThemeData.
+  static final TextTheme _textTheme = _baseTextTheme.apply(
+    fontFamily: _fontFamily,
+    fontFamilyFallback: _fontFallback,
   );
 }
