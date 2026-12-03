@@ -8,7 +8,12 @@ on:
       - 'v*'
 
 env:
-  FLUTTER_VERSION: '3.x'
+  # Android dipin ke 3.47.2: Flutter 3.50.x menaikkan syarat Gradle minimum ke
+  # 9.3.1, sedangkan wrapper proyek ini masih 9.1.0 (AGP 9.0.1 + Kotlin 2.3.20
+  # terverifikasi build lokal dengannya). '3.x' mengapung ke 3.50.1 dan gagal
+  # di CI. Naikkan ini BERSAMAAN dengan gradle-wrapper + AGP, lalu tes build
+  # lokal sebelum push.
+  FLUTTER_VERSION: '3.47.2'
   # Windows SENGAJA dipin ke versi lama: Flutter 3.47+ memakai Impeller sebagai
   # renderer default di Windows, yang membuat aplikasi blank di PC lama.
   # 3.44.9 adalah versi stable terakhir sebelum Impeller jadi default.
