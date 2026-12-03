@@ -49,6 +49,10 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
+          # Cache ~/.gradle antara run. Tanpa ini, tiap run harus download ulang
+          # artefak Kotlin/AGP dari Maven Central, yang sering menjawab 429
+          # (Too Many Requests) karena IP runner GitHub dipakai bersama.
+          cache: 'gradle'
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -72,7 +76,22 @@ jobs:
           EOF
 
       - name: Build APK Release
-        run: flutter build apk --release
+        # Maven Central kadang menjawab 429 (Too Many Requests) ke IP runner
+        # GitHub yang dipakai bersama. 429 itu sementara — coba ulang dengan
+        # jeda yang memanjang; flutter sendiri hanya retry 1x dengan jeda 100ms.
+        run: |
+          for i in 1 2 3 4 5; do
+            echo "::group::Attempt $i"
+            flutter build apk --release && { echo "::endgroup::"; exit 0; }
+            echo "::endgroup::"
+            if [ "$i" -lt 5 ]; then
+              WAIT=$((i * 60))
+              echo "Build attempt $i failed (mungkin 429 dari Maven Central). Retry dalam ${WAIT}s..."
+              sleep $WAIT
+            fi
+          done
+          echo "❌ Build gagal setelah 5 percobaan" >&2
+          exit 1
 
       - name: Install Cloudflared
         run: |
